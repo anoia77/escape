@@ -15,17 +15,6 @@ npm run dev
 
 浏览器打开终端提示的地址（默认 `http://localhost:5173`）。
 
-### 模型说明
-
-所有模型都在 `public/models/` 下，克隆后直接 `npm run dev` 就能跑。
-
-地图 `map.glb` 已从原始 164MB 压缩到 78MB：
-
-- **几何**：Draco 压缩（69.6MB → 约 10MB）
-- **贴图**：转 WebP（93.5MB → 约 65MB）
-
-加载器已配置 `DRACOLoader`（解码器在 `public/draco/`），WebP 由 three 的 `EXT_texture_webp` 原生支持。
-
 ---
 
 ## 玩法
@@ -37,10 +26,6 @@ npm run dev
 | 视角 | 鼠标 |
 | 射击蜜瓜 | 鼠标左键 |
 | 技能 | E |
-
-- 收集蜜瓜，撑满 300 秒
-- 敌人撞碎障碍物会减速 10%，1.5 秒内线性恢复
-- 天气系统：晴 / 雨 / 雪 / 霾 / 冰雹 + 昼夜
 
 ---
 
