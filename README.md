@@ -15,15 +15,16 @@ npm run dev
 
 浏览器打开终端提示的地址（默认 `http://localhost:5173`）。
 
-### ⚠️ 需要手动放置模型文件
+### 模型说明
 
-仓库包含角色、敌人、蜜瓜模型，但**不含地图** `map.glb`（164MB，超出 Gitee 免费版 100MB 单文件限制）。
+所有模型都在 `public/models/` 下，克隆后直接 `npm run dev` 就能跑。
 
-运行前只需把 `map.glb` 放到 `public/models/` 目录：
+地图 `map.glb` 已从原始 164MB 压缩到 78MB：
 
-**下载地址：** _（待补充）_
+- **几何**：Draco 压缩（69.6MB → 约 10MB）
+- **贴图**：转 WebP（93.5MB → 约 65MB）
 
-缺少地图时游戏仍能启动，但没有街道场景，角色会站在空地上。
+加载器已配置 `DRACOLoader`（解码器在 `public/draco/`），WebP 由 three 的 `EXT_texture_webp` 原生支持。
 
 ---
 

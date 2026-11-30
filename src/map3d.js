@@ -16,6 +16,7 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CONFIG } from './config.js';
 import { convertMapMaterials } from './materials/convert.js';
@@ -124,6 +125,13 @@ export async function loadMap3D(scene, onProgress) {
 
   const gltf = await new Promise((resolve, reject) => {
     const loader = new GLTFLoader();
+
+    // [新] 模型用 Draco 压缩过（164MB → 78MB，为了能放进 Gitee 仓库），
+    //      必须挂上解码器才能读。解码器文件在 public/draco/ 下，随项目一起分发。
+    //      ⚠️ 贴图同时转成了 WebP（EXT_texture_webp），three r150+ 原生支持，无需额外配置。
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('/draco/');
+    loader.setDRACOLoader(draco);
     loader.load(
       M.path,
       resolve,
