@@ -1,0 +1,41 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# ---- 本项目的本地备份 / 临时目录（体积大、无复用价值，不进仓库）----
+_anim_out/
+_backup_before_refactor/
+_backup_map_20261025/
+_backup_map_*/
+_backup_*/
+_hz/
+
+# ---- 临时脚本与中间数据 ----
+_imp_chk.py
+_nm_map.json
+_alpha_whitelist.json
+
+# ---- 模型资源（Gitee 免费版不支持 LFS，单文件上限 100MB，map.glb 163MB 传不上去）----
+# 完整模型见 README 的下载说明；需要本地运行时把 glb 放回 public/models/
+public/models/map.glb

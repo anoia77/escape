@@ -1,0 +1,1164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <title>蜜瓜大逃亡</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    /* 撑满视口 + 不出现滚动条；背景色跟天空一致，避免首屏闪白 */
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #87ceeb; }
+    canvas { display: block; }
+
+    /* pointer-events: none —— 否则点在提示文字上不会触发画布点击，鼠标锁定不了 */
+    /* [改] 从左上角挪到左下角：原来它会一直伸到屏幕中间，和顶部中央的计时器重叠 */
+    #tip {
+      position: fixed; bottom: 12px; left: 12px;
+      color: #fff; background: rgba(0,0,0,.6);
+      padding: 10px 14px; font-size: 13px;
+      line-height: 1.7; border-radius: 6px;
+      pointer-events: none;
+      display: none;               /* 非游戏状态下不显示（开始界面 / 暂停 / 结算） */
+    }
+    /* 游戏中 + 开关开着 → 显示。开关初值是"开"（main.js 的 state.showHelp = true，
+       启动时同步到 body[data-tip]），所以**进游戏默认就能看到**，按 Tab 关掉。
+       显隐和其他 HUD 一样只由 body 属性驱动 —— "什么时候该显示"只有这一份定义。 */
+    body[data-mode="playing"][data-tip="on"] #tip { display: block; }
+    #status {
+      position: fixed; top: 10px; right: 10px;
+      color: #fff; background: rgba(0,0,0,.6);
+      padding: 10px 14px; font-size: 14px;
+      border-radius: 6px; min-width: 120px;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    /* ---- 顶部中央：生存计时 ---- */
+    #hud {
+      position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+      color: #fff; background: rgba(0,0,0,.55);
+      padding: 8px 24px; border-radius: 999px;
+      font-size: 22px; font-weight: 600; letter-spacing: .5px;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+
+    /* ---- 增益图标栏：贴在技能图标 E 的**上方**，从下往上排 ----
+     每个图标 = 同款 SVG + 底部倒计时数字；没有增益时整栏隐藏。 */
+  #buffBar {
+    position: fixed; left: 26px;
+    bottom: calc(50% + 96px);      /* 再往上挪一点，避开技能图标 */
+    width: 70px; min-height: 60px;   /* 70 = #skill 的 66 + 左右 border 各 2，中心才对得上 */
+    z-index: 20;                   /* 别被后面那些 fixed 元素盖住 */
+    display: flex; flex-direction: column-reverse; align-items: center; gap: 8px;
+    pointer-events: none;
+  }
+  .buff-item {
+    position: relative; width: 60px; height: 60px;   /* 15 × 4 */
+    background: transparent !important;               /* 彻底去掉底牌 */
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 50%;                                /* 圆形 */
+    overflow: hidden;
+    animation: buffIn .18s ease-out;
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,.9));    /* 没背景了，靠投影保证看得清 */
+  }
+  .buff-item svg { width: 100%; height: 100%; display: block; }
+  .buff-item .buff-sec {
+    position: absolute; left: 0; right: 0; bottom: 1px;
+    font-size: 18px; font-weight: 700; color: #fff;
+    text-align: center; line-height: 20px;
+    text-shadow: 0 1px 3px #000, 0 0 8px #000, 0 0 12px #000;
+    font-variant-numeric: tabular-nums;
+  }
+  /* 剩余时间不到 2 秒时闪一下，提醒要没了 */
+  .buff-item.ending { animation: buffEnding .5s ease-in-out infinite alternate; }
+
+  /* 只有在正常游玩时才显示。暂停 / 菜单 / 结算 / 抽取界面里都藏起来。 */
+  body:not([data-mode="playing"]) #buffBar { display: none; }
+  @keyframes buffIn { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
+  @keyframes buffEnding {
+    from { filter: drop-shadow(0 1px 3px rgba(0,0,0,.85)); }
+    to   { filter: drop-shadow(0 0 7px rgba(255,140,90,.95)) brightness(1.25); }
+  }
+
+  /* ---- 额外主动技能栏：在蜜瓜图标下方，从上往下排（G 键优先用最上面那个）---- */
+  #extBar {
+    position: fixed; left: 26px;
+    top: calc(50% + 112px);        /* 蜜瓜底边（50%+44+52=96）再往下 16px */
+    width: 52px;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    pointer-events: none; z-index: 20;
+  }
+  .ext-slot {
+    position: relative;
+    box-sizing: border-box;        /* border 算在 44 之内，外框仍是正方形 */
+    width: 44px; height: 44px;
+    flex: 0 0 44px;                /* 别被 flex 压缩成扁的 */
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;            /* 正方形 + 50% = 正圆 */
+    background: transparent;       /* 去掉深色底，只留图案本身 */
+    border: 1px solid rgba(150,200,240,.35);
+    box-shadow: 0 2px 8px rgba(0,0,0,.55);   /* 只留外投影，保证亮背景上看得清 */
+    animation: extIn .2s ease-out;
+    display: flex; align-items: center; justify-content: center;
+    overflow: visible;             /* 角标要伸到圆外 */
+  }
+  /* 内部再包一层圆形裁剪：让 SVG 的方形内容也被裁成圆，
+     角标（C / 次数）留在 .ext-slot 外面不受影响 */
+  .ext-slot .ext-icon {
+    width: 32px; height: 32px;
+    flex: 0 0 32px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .ext-slot .ext-icon svg { width: 100%; height: 100%; display: block; }
+  .ext-slot .ext-key {
+    position: absolute; right: -3px; bottom: -3px;
+    min-width: 14px; height: 14px; padding: 0 3px;
+    border-radius: 4px; background: #2a3a4e;
+    color: #cfe4ff; font-size: 9px; font-weight: 700; line-height: 14px;
+    text-align: center; border: 1px solid rgba(150,200,240,.4);
+  }
+  .ext-slot .ext-count {
+    position: absolute; left: -3px; top: -3px;
+    min-width: 15px; height: 15px; padding: 0 3px;
+    border-radius: 8px; background: #c0562e;
+    color: #fff; font-size: 10px; font-weight: 700; line-height: 15px;
+    text-align: center;
+  }
+  /* ---- 调试：右上角俯视小窗的边框（渲染区域由 WebGL viewport 画）---- */
+  #topViewFrame {
+    position: fixed;
+    right: 16px; top: 16px;
+    width: 300px; height: 225px;
+    border: 2px solid rgba(120, 220, 255, .85);
+    border-radius: 6px;
+    box-shadow: 0 0 16px rgba(90, 190, 255, .55), inset 0 0 12px rgba(90, 190, 255, .2);
+    pointer-events: none;
+    z-index: 30;
+  }
+  /* 左上角标题 */
+  #topViewFrame::before {
+    content: '俯视检查';
+    position: absolute; left: 0; top: -20px;
+    font-size: 11px; letter-spacing: 2px;
+    color: rgba(150, 220, 255, .9);
+    text-shadow: 0 1px 3px rgba(0,0,0,.7);
+  }
+  body:not([data-mode="playing"]) #topViewFrame { display: none; }
+
+  /* ---- 右下角体力条 ---- */
+  #staminaHUD {
+    position: fixed; right: 26px; bottom: 26px;
+    width: 184px;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+    pointer-events: none;
+    z-index: 20;
+  }
+  #staminaHUD .st-label {
+    font-size: 11px; letter-spacing: 2px;
+    color: rgba(200,220,240,.78);
+    text-shadow: 0 1px 3px rgba(0,0,0,.6);
+  }
+  #staminaHUD .st-bar {
+    width: 100%; height: 12px;
+    border-radius: 6px;
+    background: rgba(10,18,28,.75);
+    border: 1px solid rgba(140,185,235,.38);
+    box-shadow: inset 0 1px 3px rgba(0,0,0,.55);
+    overflow: hidden;
+  }
+  #staminaHUD .st-fill {
+    height: 100%; width: 100%;
+    background: linear-gradient(90deg, #4fd1c5, #63b3ed);
+    box-shadow: 0 0 10px rgba(90,200,230,.5);
+    transition: width .07s linear, background .2s ease;
+  }
+  /* 体力不够跳一次 → 变橙红提示 */
+  #staminaHUD.low .st-fill {
+    background: linear-gradient(90deg, #f56565, #ed8936);
+    box-shadow: 0 0 12px rgba(240,110,80,.65);
+  }
+  body:not([data-mode="playing"]) #staminaHUD { display: none; }
+
+  /* [新] 当前选中的技能：外圈发光（X 键切换） */
+  #extBar .ext-slot.selected {
+    border-color: rgba(200,240,255,1);
+    box-shadow:
+      0 0 0 2px rgba(180,230,255,.55),
+      0 0 18px 6px rgba(130,200,255,.75),
+      inset 0 0 12px rgba(130,190,255,.35);
+    animation: extSelPulse 1.1s ease-in-out infinite alternate;
+  }
+  @keyframes extSelPulse {
+    from { box-shadow: 0 0 0 2px rgba(180,230,255,.4), 0 0 12px 3px rgba(130,200,255,.5), inset 0 0 8px rgba(130,190,255,.25); }
+    to   { box-shadow: 0 0 0 3px rgba(200,240,255,.75), 0 0 26px 10px rgba(130,200,255,.95), inset 0 0 16px rgba(130,190,255,.5); }
+  }
+  @keyframes extIn { from { opacity: 0; transform: translateY(-6px) scale(.8); } to { opacity: 1; transform: none; } }
+  /* 非游玩状态隐藏 */
+  body:not([data-mode="playing"]) #extBar { display: none; }
+
+  /* ---- 左侧技能图标：圆形底 + 从下往上填充的进度 ---- */
+    #skill {
+      position: fixed; left: 26px; top: 50%; transform: translateY(-50%);
+      width: 66px; height: 66px; border-radius: 50%;
+      background: rgba(0,0,0,.55);
+      border: 2px solid rgba(255,255,255,.25);
+      overflow: hidden;              /* 让填充块被裁成圆形 */
+      pointer-events: none;
+      transition: border-color .25s;
+    }
+    /* [新] 持有增益 2 / 3 时技能图标发光（用 dataset.gain 切换，避免加/删 class） */
+    #skill[data-gain="gold"] {
+      border-color: #ffd45e !important;
+      box-shadow: 0 0 0 2px rgba(255,212,94,.35), 0 0 22px 6px rgba(255,196,60,.65) !important;
+      animation: skillGlowGold 1.4s ease-in-out infinite alternate !important;
+    }
+    #skill[data-gain="purple"] {
+      border-color: #b085ff !important;
+      box-shadow: 0 0 0 2px rgba(176,133,255,.35), 0 0 22px 6px rgba(150,105,255,.65) !important;
+      animation: skillGlowPurple 1.4s ease-in-out infinite alternate !important;
+    }
+    @keyframes skillGlowGold {
+      from { border-color: #ffd45e !important; box-shadow: 0 0 0 2px rgba(255,212,94,.25), 0 0 14px 3px rgba(255,196,60,.45) !important; }
+      to   { border-color: #ffe98a !important; box-shadow: 0 0 0 3px rgba(255,212,94,.55), 0 0 28px 9px rgba(255,196,60,.85) !important; }
+    }
+    /* 同时持有 2 和 3：**只让边框左金右紫**，不动技能图标内部的颜色/填充。
+       做法：一个和圆一样大的伪元素，用 mask 把中间挖空，只留下外圈当"渐变边框"。 */
+    #skill::before {
+      content: '';
+      position: absolute; inset: 0;
+      border-radius: 50%;
+      /* 中线硬切：左 50% 金、右 50% 紫 */
+      background: linear-gradient(90deg,
+        #ffc43c 0%, #ffc43c 49.9%,
+        #9669ff 50%, #9669ff 100%);
+      /* 只保留最外圈（~3px）。
+         ⚠️ 必须写 closest-side —— 不写的话默认是 farthest-corner（半径只有 ~70.7%），
+            transparent 87% 会超出实际半径，整块变成全透明（看起来"没颜色"）。
+         这里以贴近边为 100%，88% 以内透明、90% 之外不透明 ⇒ 留下约 3px 的环。 */
+      -webkit-mask: radial-gradient(circle closest-side at 50% 50%, transparent 88%, #000 90%);
+              mask: radial-gradient(circle closest-side at 50% 50%, transparent 88%, #000 90%);
+      opacity: 0;
+      transition: opacity .18s ease;
+      pointer-events: none;
+      z-index: 4;
+    }
+    /* 双色边框也要"闪"：opacity 在 0.45 ↔ 1 之间呼吸。
+       ⚠️ 这里只能用 opacity 做呼吸，不能用 box-shadow —— 伪元素带 mask，
+          box-shadow 会被 mask 一起裁掉，看不见。 */
+    #skill[data-gain="both"]::before {
+      opacity: 1;
+      animation: skillRingPulse 1.15s ease-in-out infinite alternate;
+    }
+    @keyframes skillRingPulse {
+      from { opacity: .45; transform: scale(.97); }
+      to   { opacity: 1;   transform: scale(1.015); }
+    }
+    /* 原来的 2px 实线边框在双色时藏起来，让渐变环当边框；
+       同时把 @keyframes skillReady 的蓝色光晕换成金紫混合（不加 !important 会被它盖住）。 */
+    #skill[data-gain="both"] {
+      /* 关掉 .ready 的蓝色呼吸动画（它同时改 border-color 和 box-shadow，
+         只靠下面覆盖 box-shadow 还是会残留蓝色边框闪烁） */
+      animation: none !important;
+      border-color: transparent !important;
+      box-shadow: 0 0 0 2px rgba(255,255,255,.18),
+                  0 0 18px 5px rgba(255,196,60,.45),
+                  0 0 26px 9px rgba(150,105,255,.42) !important;
+    }
+    @keyframes skillGlowPurple {
+      from { border-color: #b085ff !important; box-shadow: 0 0 0 2px rgba(176,133,255,.25), 0 0 14px 3px rgba(150,105,255,.45) !important; }
+      to   { border-color: #d0b4ff !important; box-shadow: 0 0 0 3px rgba(176,133,255,.55), 0 0 28px 9px rgba(150,105,255,.85) !important; }
+    }
+
+    /* 进度填充：从下往上长。
+       [改] 用 transform: scaleY() 而不是 height —— 视觉效果完全一样，
+            但 height 会**每帧触发布局计算**，transform 只走合成层。
+            以后要换成贴图渐变，只改这里的 background 就行，JS 不用动 */
+    #skillFill {
+      position: absolute; left: 0; right: 0; bottom: 0;
+      height: 100%;
+      transform: scaleY(0);
+      transform-origin: bottom;
+      background: #38bdf8;
+      transition: transform .2s linear;
+    }
+    #skillText {
+      position: absolute; inset: 0; z-index: 1;
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-size: 20px; font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 1px 3px rgba(0,0,0,.65);
+    }
+    /* 冷却结束：外圈微弱闪光 */
+    @keyframes skillReady {
+      0%, 100% { box-shadow: 0 0 10px 1px rgba(56,189,248,.35); border-color: rgba(56,189,248,.65); }
+      50%      { box-shadow: 0 0 20px 5px rgba(56,189,248,.72); border-color: rgba(56,189,248,1); }
+    }
+    #skill.ready { animation: skillReady 2s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      #skill.ready { animation: none; box-shadow: 0 0 14px 3px rgba(56,189,248,.6); }
+    }
+
+    /* 被侧雷命中：技能图标闪 0.5 秒红光。
+       放在 .ready 之后 —— 两者优先级相同（都是 id+class），后写的生效，所以命中时红光会盖过青色就绪光。
+       动画时长由 JS 从 config 的 hitFlashSec 写入，改配置不用改这里。 */
+    @keyframes skillHit {
+      0%   { box-shadow: 0 0 0 4px rgba(239,68,68,.85), 0 0 22px 6px rgba(239,68,68,.75); border-color: #ef4444; }
+      100% { box-shadow: 0 0 0 0 rgba(239,68,68,0), 0 0 0 0 rgba(239,68,68,0); border-color: rgba(255,255,255,.25); }
+    }
+    #skill.hit { animation: skillHit .5s ease-out; }
+    @media (prefers-reduced-motion: reduce) {
+      /* 减弱动效：不闪，改成静态红圈 —— 信息仍然传达得到 */
+      #skill.hit { animation: none; box-shadow: 0 0 0 4px rgba(239,68,68,.8); border-color: #ef4444; }
+    }
+
+    /* ---- 蜜瓜图标：在技能图标正下方 ---- */
+    /* 颜色全部走 CSS 变量：JS 只要切 .empty 类就能在"灰/金"之间切换，不用碰 SVG */
+    #melon {
+      /* [改] 底层永远是"未点亮"的灰色，金色由 #melonArtFill 叠加 */
+      --melonRind: #5c5f63;
+      --melonFlesh: #8e9296;
+      --melonStem: #45484b;
+      --melonShine: #a8acb0;
+      position: fixed; left: 26px; top: calc(50% + 44px);
+      width: 52px; height: 52px;
+      border-radius: 50%;                 /* 圆盘 */
+      border: 2px solid rgba(255,255,255,.2);
+      pointer-events: none;
+      transition: border-color .25s;
+      /* 扇形填充：--fillDeg 由 JS 写入（0deg ~ 360deg），从 12 点方向顺时针铺 */
+      background:
+        /* 5 等分的分割线（每 72° 一条，很淡，只用来"数格子"） */
+        repeating-conic-gradient(
+          from -90deg,
+          rgba(0,0,0,.35) 0deg 1.2deg,
+          transparent 1.2deg 72deg
+        ),
+        /* 点亮的扇形 */
+        conic-gradient(
+          from -90deg,
+          #ffd066 0deg var(--fillDeg, 0deg),
+          rgba(255,255,255,.10) var(--fillDeg, 0deg) 360deg
+        );
+      transition: border-color .25s, background .28s ease-out;
+    }
+    /* 数量为 0：整颗瓜变灰 */
+    #melon.empty {
+      --melonRind: #5c5f63;
+      --melonFlesh: #8e9296;
+      --melonStem: #45484b;
+      --melonShine: #a8acb0;
+      border-color: rgba(255,255,255,.12);
+      opacity: .72;
+    }
+    /* 图标上的蜜瓜向右旋转 45°（需求指定）。
+       用 transform 而不是改 SVG 里的坐标 —— 像素画风靠 shape-rendering 保持硬边，
+       旋转后依然是无锯齿的方块，不会被插值糊掉。 */
+    #melonArt {
+      position: absolute; left: 11px; top: 9px; width: 30px; height: 30px;
+      image-rendering: pixelated;
+      transform: rotate(45deg);
+    }
+    /* [新] 填充层：和底层同一份 SVG，用 clip-path 从下往上露出 --fill 的比例。
+       每获得 1 个蜜瓜 = 20%，5 个满。 */
+    #melonArtFill {
+      position: absolute; left: 11px; top: 9px; width: 30px; height: 30px;
+      image-rendering: pixelated;
+      transform: rotate(45deg);
+      --melonRind: #c8943a;
+      --melonFlesh: #ffe9a8;
+      --melonStem: #6f8f3a;
+      --melonShine: #fff8dc;
+      clip-path: inset(calc(100% - var(--fill, 0%)) 0 0 0);
+      transition: clip-path .28s ease-out;
+      pointer-events: none;
+    }
+    #melonArtFill .mRind  { fill: var(--melonRind); }
+    #melonArtFill .mFlesh { fill: var(--melonFlesh); }
+    #melonArtFill .mStem  { fill: var(--melonStem); }
+    #melonArtFill .mShine { fill: var(--melonShine); }
+    /* 集满 5 个（.ready）：整颗瓜变金 —— 金色层完全露出，盖住下面的灰色底。
+       平时 --fill 停在 0%，金色层被 clip-path 裁光（所以 1~4 个时看到的还是灰瓜，
+       只有圆盘的扇形背景在变金）。这里从 inset(100%) 过渡到 inset(0)，
+       能和已有的 clip-path .28s 过渡接上，看起来是金色从下往上把瓜"染"满。 */
+    #melon.ready #melonArtFill {
+      clip-path: inset(0 0 0 0);
+    }
+
+    .mRind  { fill: var(--melonRind); }
+    .mFlesh { fill: var(--melonFlesh); }
+    .mStem  { fill: var(--melonStem); }
+    .mShine { fill: var(--melonShine); }
+    /* 数量角标：右下角 */
+    #melonCount {
+      position: absolute; left: 50%; bottom: -16px; transform: translateX(-50%);
+      font-size: 15px; font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: #fff;
+      text-shadow: 0 1px 3px rgba(0,0,0,.85);
+    }
+    /* 数量 > 0：金色描边呼吸，提示"有存货" */
+    #melon.hasMelon { border-color: rgba(255,208,102,.75); animation: melonGlow 1.8s ease-in-out infinite; }
+    @keyframes melonGlow {
+      0%, 100% { box-shadow: 0 0 6px 1px rgba(255,208,102,.3); }
+      50%      { box-shadow: 0 0 16px 4px rgba(255,208,102,.7); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #melon.hasMelon { animation: none; box-shadow: 0 0 12px 3px rgba(255,208,102,.55); }
+    }
+    /* 吃到蜜瓜：图标上方冒出 +1 */
+    @keyframes melonPop {
+      0%   { opacity: 0; transform: translate(-50%, 6px) scale(.7); }
+      25%  { opacity: 1; transform: translate(-50%, -2px) scale(1.15); }
+      100% { opacity: 0; transform: translate(-50%, -20px) scale(1); }
+    }
+    /* [新] 集满 5 个后，右下角出现 F 键提示（按 F 发射蜜瓜） */
+    #melonKey {
+      position: absolute; right: -6px; bottom: -6px;
+      width: 19px; height: 19px;
+      font-size: 12px; font-weight: 800; line-height: 19px;
+      text-align: center;
+      color: #2a1a00;
+      background: #ffd066;
+      border-radius: 6px;
+      box-shadow: 0 0 8px rgba(255,208,102,.85);
+      opacity: 0; transform: scale(.5);
+      transition: opacity .18s ease-out, transform .18s ease-out;
+      pointer-events: none;
+    }
+    #melon.ready #melonKey {
+      opacity: 1; transform: scale(1);
+      animation: melonKeyPulse 1.1s ease-in-out infinite;
+    }
+    @keyframes melonKeyPulse {
+      0%, 100% { transform: scale(1);    box-shadow: 0 0 8px rgba(255,208,102,.85); }
+      50%      { transform: scale(1.14); box-shadow: 0 0 16px rgba(255,208,102,1); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #melon.ready #melonKey { animation: none; }
+    }
+
+    #melonPop {
+      position: absolute; left: 50%; top: -2px;
+      transform: translate(-50%, 6px);
+      font-size: 16px; font-weight: 700; color: #ffd066;
+      text-shadow: 0 1px 3px rgba(0,0,0,.85);
+      opacity: 0; pointer-events: none;
+    }
+    #melon.pop #melonPop { animation: melonPop .7s ease-out; }
+
+    /* ---- 遮罩 + 面板 ---- */
+    #overlay {
+      position: fixed; inset: 0; display: none;
+      align-items: center; justify-content: center;
+      background: rgba(10, 20, 34, .55);
+    }
+    .panel {
+      display: none;
+      min-width: 340px; max-width: 90vw;
+      padding: 34px 42px;
+      background: #fff; color: #1f2937;
+      border-radius: 16px;
+      text-align: center;
+      box-shadow: 0 20px 56px rgba(0,0,0,.4);
+    }
+    .panel h1 { font-size: 26px; font-weight: 600; margin-bottom: 14px; }
+    .panel p { font-size: 14px; line-height: 1.9; color: #4b5563; margin-bottom: 24px; }
+    .panel b { color: #2563eb; }
+    .panel kbd {
+      font: inherit; font-size: 13px;
+      padding: 1px 6px; border-radius: 4px;
+      background: #f3f4f6; border: 1px solid #d1d5db; color: #374151;
+    }
+    .panel button {
+      display: block; width: 100%;
+      padding: 12px 0; margin-top: 10px;
+      font-size: 16px; font-family: inherit;
+      cursor: pointer;
+      border: none; border-radius: 9px;
+      background: #3b82f6; color: #fff;
+      transition: background .15s;
+    }
+    .panel button:hover { background: #2563eb; }
+    .panel button.ghost { background: #eef0f3; color: #374151; }
+    .panel button.ghost:hover { background: #e0e4e9; }
+
+    /* ---- 开始界面（body[data-mode="menu"]）：铺一张底图 ---- */
+    /* 只在 menu 状态生效 —— 暂停 / 结算 / 报错面板仍走原来的纯色遮罩。
+       两层叠加：上面一层半透明压暗（保证面板文字读得清），下面才是图。 */
+    body[data-mode="menu"] #overlay {
+      background:
+        linear-gradient(rgba(6,10,20,.58), rgba(6,10,20,.74)),
+        url('/ui/start-screen.jpg') center/cover no-repeat;
+    }
+
+    /* ---- 暂停界面（body[data-mode="paused"]）：按"当前天气 + 昼夜"铺对应的底图 ---- */
+    /* 做法和开始界面一样：上面一层半透明压暗（保证面板文字读得清），下面才是图。
+       ⚠️ 用哪张图由 body[data-wk] 决定（值形如 "hail|night"，和选地图的 value 同格式，
+          JS 在 setUIMode 里写）。下面那 10 条只负责把 --pause-bg 指向对应文件 ——
+          "压暗层"的定义因此只有一份，不用在 10 条里各抄一遍。
+       ⚠️ 这些图是**构建期压过的**（原图 3~5MB/张 → 约 300KB）：10 张未压缩将近 32MB，
+          暂停时要现解码，会明显卡一下。 */
+    body[data-mode="paused"] #overlay {
+      background:
+        linear-gradient(rgba(6,10,20,.55), rgba(6,10,20,.75)),
+        var(--pause-bg, none) center/cover no-repeat;
+    }
+    body[data-mode="paused"][data-wk="clear|day"]    #overlay { --pause-bg: url('/ui/pause/clear-day.jpg'); }
+    body[data-mode="paused"][data-wk="clear|night"]  #overlay { --pause-bg: url('/ui/pause/clear-night.jpg'); }
+    body[data-mode="paused"][data-wk="rain|day"]     #overlay { --pause-bg: url('/ui/pause/rain-day.jpg'); }
+    body[data-mode="paused"][data-wk="rain|night"]   #overlay { --pause-bg: url('/ui/pause/rain-night.jpg'); }
+    body[data-mode="paused"][data-wk="snow|day"]     #overlay { --pause-bg: url('/ui/pause/snow-day.jpg'); }
+    body[data-mode="paused"][data-wk="snow|night"]   #overlay { --pause-bg: url('/ui/pause/snow-night.jpg'); }
+    body[data-mode="paused"][data-wk="haze|day"]     #overlay { --pause-bg: url('/ui/pause/haze-day.jpg'); }
+    body[data-mode="paused"][data-wk="haze|night"]   #overlay { --pause-bg: url('/ui/pause/haze-night.jpg'); }
+    body[data-mode="paused"][data-wk="hail|day"]     #overlay { --pause-bg: url('/ui/pause/hail-day.jpg'); }
+    body[data-mode="paused"][data-wk="hail|night"]   #overlay { --pause-bg: url('/ui/pause/hail-night.jpg'); }
+
+    /* [改] 暂停界面**不要白底**（用户要求：字下面的白底去掉）——
+       三个按钮直接浮在暂停底图上，可读性靠上面 #overlay 那层压暗兜底。
+       ⚠️ 和开始界面同一个处理：只去这一处的背景/阴影，
+          **其他面板（结算 / 报错 / 加载）仍然是原来的白卡片**，别误伤。 */
+    /* [改] 位置：挪到"**屏幕中心与底边的中点**"，也就是 75% 高度处。
+       #overlay 是 flex 居中的（面板中心本来在 50%），所以往下 translateY(25vh) 即可 ——
+       用 vh 而不是 %：百分比是相对**元素自身高度**的，不是屏幕。 */
+    /* [改] 大小：整体缩到 **2/3**。
+       ⚠️ 改的是**实际尺寸**（min-width / padding / font-size），不是 transform: scale ——
+          后者会把文字插值糊掉，而且不影响布局（面板仍占原来的宽度，视觉和排版会打架）。 */
+    body[data-mode="paused"] #panelPause {
+      background: transparent;
+      box-shadow: none;
+      min-width: 227px;                /* 340 × 2/3 */
+      padding: 23px 28px;              /* 34px 42px × 2/3 */
+      transform: translateY(25vh);     /* 50% → 75% */
+    }
+    body[data-mode="paused"] #panelPause button {
+      padding: 8px 0;                  /* 12 × 2/3 */
+      margin-top: 7px;                 /* 10 × 2/3 */
+      font-size: 11px;                 /* 16 × 2/3 ≈ 11 */
+      border-radius: 6px;              /* 9 × 2/3 */
+    }
+
+    /* ---- 失败界面（body[data-mode="gameover"]）：同样按"当前天气 + 昼夜"铺底图 ---- */
+    /* 和暂停界面同一套做法 —— 连 body[data-wk] 都是 setUIMode 里早就写好的，JS 不用改。
+       图源：D:\gametest_ziyuan\失败界面（10 张，构建期压到 1920 宽 / q82，36MB → 3.6MB）。 */
+    body[data-mode="gameover"] #overlay {
+      background:
+        linear-gradient(rgba(6,10,20,.55), rgba(6,10,20,.75)),
+        var(--gameover-bg, none) center/cover no-repeat;
+    }
+    body[data-mode="gameover"][data-wk="clear|day"]    #overlay { --gameover-bg: url('/ui/gameover/clear-day.jpg'); }
+    body[data-mode="gameover"][data-wk="clear|night"]  #overlay { --gameover-bg: url('/ui/gameover/clear-night.jpg'); }
+    body[data-mode="gameover"][data-wk="rain|day"]     #overlay { --gameover-bg: url('/ui/gameover/rain-day.jpg'); }
+    body[data-mode="gameover"][data-wk="rain|night"]   #overlay { --gameover-bg: url('/ui/gameover/rain-night.jpg'); }
+    body[data-mode="gameover"][data-wk="snow|day"]     #overlay { --gameover-bg: url('/ui/gameover/snow-day.jpg'); }
+    body[data-mode="gameover"][data-wk="snow|night"]   #overlay { --gameover-bg: url('/ui/gameover/snow-night.jpg'); }
+    body[data-mode="gameover"][data-wk="haze|day"]     #overlay { --gameover-bg: url('/ui/gameover/haze-day.jpg'); }
+    body[data-mode="gameover"][data-wk="haze|night"]   #overlay { --gameover-bg: url('/ui/gameover/haze-night.jpg'); }
+    body[data-mode="gameover"][data-wk="hail|day"]     #overlay { --gameover-bg: url('/ui/gameover/hail-day.jpg'); }
+    body[data-mode="gameover"][data-wk="hail|night"]   #overlay { --gameover-bg: url('/ui/gameover/hail-night.jpg'); }
+
+    /* [改] 失败界面：外观**完全对齐暂停界面**（用户要求：去白底 + 按钮位置和大小一致）。
+       ⚠️ 下面这些数值必须和 body[data-mode="paused"] #panelPause 那一套保持相同
+          （都是"缩到 2/3 + 挪到 75% 高度"之后的值），改一边记得同步另一边。 */
+    body[data-mode="gameover"] #panelGameover {
+      background: transparent;
+      box-shadow: none;
+      min-width: 227px;                /* 340 × 2/3 */
+      padding: 23px 28px;              /* 34px 42px × 2/3 */
+      transform: translateY(25vh);     /* 50% → 75%：屏幕中心与底边的中点 */
+    }
+    body[data-mode="gameover"] #panelGameover button {
+      padding: 8px 0;                  /* 12 × 2/3 */
+      margin-top: 7px;                 /* 10 × 2/3 */
+      font-size: 11px;                 /* 16 × 2/3 ≈ 11 */
+      border-radius: 6px;              /* 9 × 2/3 */
+    }
+    /* ⚠️ 标题的下边距 43px = 原来的 9px + 被删掉的副标题占的 34px
+          （副标题是 12px × 1.5 行高 + 16px 下边距 = 34px）。
+       为什么要这么补：面板是 flex 居中的 —— 直接删掉一行，面板会变矮、整体下移，
+       标题和按钮的位置就都跑了。把空间挪进 margin 里，面板总高**一分不差**，
+       所以"被抓住了"这四个字和两个按钮都停在**改之前的位置**（用户要求：位置不变）。
+       以后如果要加回一行副标题，记得把这个 margin 改回 9px。 */
+    /* [改] 标题改成**白色**（用户要求）—— 面板已经没有白底了，
+       原来继承的是 .panel 的深灰 (#1f2937)，压在深色失败底图上几乎看不见。
+       ⚠️ 这一条同时管失败标题（"被抓住了"/"被闪电劈中了"）和胜利标题
+          （"星见雅 成功逃脱"）—— 它们是同一个 h1#gameoverTitle，没法只对失败生效。 */
+    body[data-mode="gameover"] #panelGameover h1 { font-size: 18px; margin-bottom: 43px; color: #fff; }
+    /* 注：原来这里还有一条 p 的覆盖规则（字号 12px），副标题删掉后已无对象，一并移除。 */
+    /* [改] 开始界面**不再有面板底色**（用户要求：字下面的黑底去掉）——
+       文字直接浮在底图上，可读性靠 #overlay 那层压暗兜底（rgba(6,10,20,.58→.74)）。
+       所以这里只留"文字变白"：背景 / 阴影 / 毛玻璃全部去掉（没有背景时它们都没意义）。
+       ⚠️ 原来还有 #panelMenu p / b / kbd / .cast 几条配色 —— 那些元素已经删了，
+          规则一起删掉，不留死代码。 */
+    body[data-mode="menu"] #panelMenu {
+      background: transparent;
+      color: #fff;
+      box-shadow: none;
+    }
+    body[data-mode="menu"] #panelMenu button.ghost { background: rgba(255,255,255,.14); color: #fff; }
+    body[data-mode="menu"] #panelMenu button.ghost:hover { background: rgba(255,255,255,.24); }
+
+    /* ---- 左上角 HUD 组：难度 + 天气并排 ----
+       [新] 加了难度之后两个标签要自动排在一起，所以外面套一层 flex 容器。
+       原来 #weather 自己是 position:fixed，现在定位交给容器。 */
+    #hudLeft {
+      position: fixed; left: 26px; top: 22px;
+      display: flex; align-items: center; gap: 8px;
+      pointer-events: none;
+    }
+
+    /* ---- 当前难度（左上角，天气的左边）----
+       图标是 ui.js 画的 6×6 马赛克 canvas，和天气图标同一套画法。 */
+    #difficulty {
+      display: flex; align-items: center; gap: 7px;
+      padding: 6px 13px 6px 8px;
+      border-radius: 999px;
+      background: rgba(0,0,0,.5);
+      border: 1px solid rgba(255,255,255,.22);
+      color: #fff; font-size: 14px; font-weight: 600;
+      letter-spacing: .5px;
+    }
+    #diffIcon { display: flex; align-items: center; }
+    #diffIcon img { width: 18px; height: 18px; display: block; image-rendering: pixelated; }
+    #difficulty[data-d="easy"]   { border-color: rgba(93,202,165,.7); }
+    #difficulty[data-d="normal"] { border-color: rgba(239,159,39,.7); }
+    #difficulty[data-d="hard"]   { border-color: rgba(226,75,74,.75); }
+
+    /* ---- 当前天气（左上角，紧挨难度的右边）----
+       天气会改玩法（暴雨有转向惯性），所以必须显眼、且和状态栏分开。
+       颜色靠 JS 切 data-w 属性，不用内联改样式。 */
+    #weather {
+      display: flex; align-items: center; gap: 7px;
+      padding: 6px 14px 6px 11px;
+      border-radius: 999px;
+      background: rgba(0,0,0,.5);
+      border: 1px solid rgba(255,255,255,.22);
+      color: #fff; font-size: 14px; font-weight: 600;
+      letter-spacing: .5px;
+      pointer-events: none;
+    }
+    #weatherDot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: #9fb3c8;                 /* 默认（晴）= 灰蓝 */
+      box-shadow: 0 0 7px 1px rgba(159,179,200,.7);
+    }
+    #weather[data-w="rain"] { border-color: rgba(130,180,235,.6); }
+    #weather[data-w="rain"] #weatherDot {
+      background: #6aa8e8; box-shadow: 0 0 8px 2px rgba(106,168,232,.85);
+    }
+    /* 暴雪：白蓝。雪是白的，用亮白点 + 冷色描边才在深色 HUD 上看得清 */
+    #weather[data-w="snow"] { border-color: rgba(200,225,245,.75); }
+    #weather[data-w="snow"] #weatherDot {
+      background: #f2f8ff; box-shadow: 0 0 9px 2px rgba(220,238,255,.9);
+    }
+    /* 雾霾：灰白。它是最不"戏剧化"的一种天气，用低饱和的灰雾点，
+       和晴天那个偏蓝的灰点在视觉上分开 */
+    #weather[data-w="haze"] { border-color: rgba(198,205,211,.7); }
+    #weather[data-w="haze"] #weatherDot {
+      background: #c9d0d6; box-shadow: 0 0 8px 2px rgba(201,208,214,.75);
+    }
+    /* 冰雹：冷白偏青（冰块/冰晶的颜色）。
+       和暴雪的纯白、雾霾的灰白都拉开：它最"冷" */
+    #weather[data-w="hail"] { border-color: rgba(168,214,246,.75); }
+    #weather[data-w="hail"] #weatherDot {
+      background: #a8d6f6; box-shadow: 0 0 8px 2px rgba(168,214,246,.8);
+    }
+    /* 非游玩状态不显示（和技能/蜜瓜图标一致） */
+    body:not([data-mode="playing"]) #hudLeft { display: none; }
+
+    /* ---- 开始界面的「选择地图」----
+       只在开始界面能选；游戏里点重来一律随机（配合 main.js 的 resetGame(false)）。
+       用原生 <select> —— 点一下展开选项，原生控件在无头/移动端都最稳。 */
+    .picker {
+      display: flex; align-items: center; gap: 10px;
+      margin: 18px 0 4px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255,255,255,.06);
+      border: 1px solid rgba(255,255,255,.16);
+    }
+    .picker label { font-size: 14px; white-space: nowrap; opacity: .92; }
+    .picker select {
+      flex: 1; min-width: 0;
+      font: inherit; font-size: 14px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,.28);
+      background: rgba(8,12,22,.85);
+      color: #fff;
+      cursor: pointer;
+      appearance: auto;
+    }
+    .picker select:focus { outline: 2px solid rgba(158,203,255,.65); outline-offset: 1px; }
+    .picker option, .picker optgroup { background: #0f1622; color: #fff; }
+    .picker option:disabled { color: rgba(255,255,255,.38); }
+
+    /* ---- 选择地图：可视下拉 ----
+       [新] 原生 <option> 只能渲染纯文本、放不了天气图案，所以真正的下拉开在这里。
+       原来的 select 只当"值的事实源"，视觉上藏起来（仍然读得到 .value）。 */
+    .picker .pick-native {
+      position: absolute; width: 1px; height: 1px;
+      margin: -1px; padding: 0; border: 0;
+      clip-path: inset(50%); overflow: hidden; opacity: 0;
+      pointer-events: none;
+    }
+    .pick { position: relative; flex: 1; min-width: 0; }
+    .pick-head {
+      display: flex; align-items: center; gap: 9px;
+      width: 100%; padding: 7px 10px;
+      font: inherit; font-size: 14px; color: #fff; text-align: left;
+      background: rgba(8,12,22,.85);
+      border: 1px solid rgba(255,255,255,.28);
+      border-radius: 8px; cursor: pointer;
+    }
+    .pick-head:hover { background: rgba(16,24,40,.92); }
+    .pick-head[aria-expanded="true"] { border-color: rgba(158,203,255,.65); }
+    .pick-head:focus-visible { outline: 2px solid rgba(158,203,255,.65); outline-offset: 1px; }
+    .pick-text {
+      flex: 1; min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .pick-arrow { font-size: 11px; opacity: .7; transition: transform .15s; }
+    .pick-head[aria-expanded="true"] .pick-arrow { transform: rotate(180deg); }
+
+    /* 马赛克天气图案：ui.js 用 6×6 的像素格画成 36×36 的图，这里显示 18px。
+       image-rendering: pixelated 让缩放时边缘保持硬朗（马赛克感）。 */
+    .pick-chip {
+      width: 18px; height: 18px; flex: 0 0 auto;
+      border-radius: 3px;
+      image-rendering: pixelated;
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.22);
+    }
+
+    .pick-menu {
+      position: absolute; left: 0; right: 0; top: calc(100% + 5px);
+      z-index: 30;
+      margin: 0; padding: 5px; list-style: none;
+      overflow-y: auto;                /* 具体高度由 JS 按可用空间算 */
+      background: rgba(8,12,22,.97);
+      border: 1px solid rgba(255,255,255,.2);
+      border-radius: 10px;
+      box-shadow: 0 14px 34px rgba(0,0,0,.55);
+    }
+    .pick-menu[hidden] { display: none; }
+    .pick-menu.up { top: auto; bottom: calc(100% + 5px); }   /* 下方空间不够 → 往上弹 */
+    .pick-group {
+      padding: 7px 9px 4px;
+      font-size: 12px; letter-spacing: .5px;
+      color: rgba(255,255,255,.5);
+    }
+    .pick-item {
+      display: flex; align-items: center; gap: 9px;
+      padding: 5px 9px; border-radius: 7px;
+      font-size: 14px; color: rgba(255,255,255,.92);
+      cursor: pointer; user-select: none;
+    }
+    .pick-item:hover { background: rgba(255,255,255,.1); }
+    .pick-item.is-sel { background: rgba(158,203,255,.26); color: #fff; }
+
+    /* ---- 显隐完全由 <body data-mode="..."> 驱动，这是界面状态的唯一真相源 ---- */
+    body[data-mode="boot"] #overlay,
+    body[data-mode="menu"] #overlay,
+    body[data-mode="paused"] #overlay,
+    body[data-mode="gameover"] #overlay,
+    body[data-mode="error"] #overlay { display: flex; }
+
+    body[data-mode="boot"] #panelBoot,
+    body[data-mode="menu"] #panelMenu,
+    body[data-mode="paused"] #panelPause,
+    body[data-mode="gameover"] #panelGameover,
+    body[data-mode="error"] #panelError { display: block; }
+
+    /* 不在游玩中，就藏掉操作提示、计时和技能图标 */
+    body:not([data-mode="playing"]) #tip,
+    body:not([data-mode="playing"]) #hud,
+    body:not([data-mode="playing"]) #skill { display: none; }
+    /* 蜜瓜图标跟着技能图标一起隐藏（非游玩状态不显示） */
+    body:not([data-mode="playing"]) #melon { display: none; }
+
+    /* 开始界面和结算界面不需要开发用的状态栏（出错时走 error 模式，那个会显示） */
+    body[data-mode="boot"] #status,
+    body[data-mode="menu"] #status,
+    body[data-mode="gameover"] #status { display: none; }
+
+    /* ---- 启动加载条：3D 地图有 154 MB，必须让玩家看到进度 ---- */
+    #bootBarOuter {
+      width: 260px; height: 6px; margin: 14px auto 8px;
+      background: #e5e7eb; border-radius: 3px; overflow: hidden;
+    }
+    #bootBar {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #2563eb);
+      border-radius: 3px; transition: width .15s linear;
+    }
+    #bootPct { font-size: 12px; color: #6b7280; margin: 0; font-variant-numeric: tabular-nums; }
+  /* ---- 三选一增益抽取（简单模式）：密码锁式 3 个滚动框 ----
+     参考老式密码锁：3 个框同时转，3.0 / 3.4 / 3.8 秒依次停下。
+     ⚠️ 只用 opacity/transform 做动画，避免每帧重排。 */
+  #gainPick {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 26px;
+    background: rgba(6, 10, 18, .82);
+    backdrop-filter: blur(3px);
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s ease;
+  }
+  body[data-gain="open"] #gainPick { opacity: 1; pointer-events: auto; }
+
+  #gainPick .gp-title {
+    font-size: 15px; font-weight: 600; letter-spacing: 2px;
+    color: #cfe4ff; text-shadow: 0 0 12px rgba(120,180,255,.5);
+  }
+  #gainPick .gp-hint {
+    font-size: 12px; color: rgba(220,235,255,.55); letter-spacing: 1px;
+    min-height: 16px;
+  }
+
+  #gainPick .gp-row { display: flex; gap: 18px; align-items: flex-start; }
+
+  /* 每一列：框 + 详情按钮 + 简介 */
+  .g-slot { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 116px; }
+
+  /* 详情按钮：停下前不可点 */
+  .g-info {
+    appearance: none; border: 1px solid rgba(140,180,225,.28);
+    background: rgba(30,42,58,.75); color: #a9c6e4;
+    font-family: inherit; font-size: 11px; letter-spacing: 1px;
+    padding: 3px 12px; border-radius: 999px; cursor: default;
+    opacity: .35; pointer-events: none; transition: all .15s ease;
+  }
+  #gainPick[data-phase="ready"] .g-info,
+  #gainPick[data-phase="done"] .g-info {
+    opacity: 1; pointer-events: auto; cursor: pointer;
+  }
+  #gainPick[data-phase="ready"] .g-info:hover {
+    border-color: rgba(180,215,255,.7); color: #dff0ff;
+    box-shadow: 0 0 12px rgba(130,190,255,.3);
+  }
+  .g-info.is-open {
+    border-color: rgba(255,226,122,.75); color: #ffe9a8;
+    background: rgba(60,48,18,.8);
+  }
+
+  /* 简介气泡 */
+  .g-desc {
+    width: 168px; padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(16,24,36,.94);
+    border: 1px solid rgba(140,185,235,.35);
+    color: #c8dcf0; font-size: 11.5px; line-height: 1.6;
+    text-align: left;
+    box-shadow: 0 8px 24px rgba(0,0,0,.5);
+    animation: gDescIn .14s ease-out;
+  }
+  .g-desc b { color: #ffe9a8; font-weight: 600; }
+  @keyframes gDescIn {
+    from { opacity: 0; transform: translateY(-4px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  .g-box {
+    position: relative; width: 116px; height: 116px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #1b2434, #121a26);
+    border: 1px solid rgba(150,190,235,.28);
+    box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 10px 30px rgba(0,0,0,.45),
+                inset 0 1px 0 rgba(255,255,255,.06);
+    overflow: hidden;
+    cursor: default;
+  }
+  /* 上下渐隐，做出"窗口"的纵深 */
+  .g-box::before, .g-box::after {
+    content: ''; position: absolute; left: 0; right: 0; height: 30px;
+    pointer-events: none; z-index: 2;
+  }
+  .g-box::before { top: 0; background: linear-gradient(180deg, #151d29, transparent); }
+  .g-box::after { bottom: 0; background: linear-gradient(0deg, #151d29, transparent); }
+
+  /* 停止后的高亮 + 可点 */
+  #gainPick[data-phase="ready"] .g-box {
+    cursor: pointer;
+    border-color: rgba(150,200,255,.45);
+  }
+  #gainPick[data-phase="ready"] .g-box:hover {
+    border-color: rgba(190,225,255,.9);
+    box-shadow: 0 0 22px rgba(130,190,255,.45), inset 0 0 20px rgba(120,170,255,.14);
+    transform: translateY(-3px);
+  }
+  .g-box { transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease; }
+  #gainPick[data-phase="done"] .g-box { opacity: .35; transition: opacity .2s ease; }
+
+  /* 抽取界面的「停止」按钮 */
+  #gainStopBtn {
+    margin-top: 18px;
+    padding: 10px 34px;
+    font-size: 15px; font-weight: 700; letter-spacing: 2px;
+    color: #dff1ff;
+    background: linear-gradient(180deg, #2b4260, #1a2a40);
+    border: 1px solid rgba(150,205,255,.55);
+    border-radius: 10px;
+    box-shadow: 0 0 18px rgba(120,180,255,.35), inset 0 1px 0 rgba(255,255,255,.12);
+    cursor: pointer;
+    transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
+  }
+  #gainStopBtn:hover {
+    background: linear-gradient(180deg, #35506f, #21334c);
+    box-shadow: 0 0 26px rgba(140,200,255,.6), inset 0 1px 0 rgba(255,255,255,.18);
+    transform: translateY(-2px);
+  }
+  #gainStopBtn:active { transform: translateY(0) scale(.97); }
+  #gainPick[data-phase="done"] #gainStopBtn { opacity: .35; pointer-events: none; }
+
+  /* 滚动条（内层，靠 transform 位移）*/
+  .g-strip { will-change: transform; }
+  .g-cell {
+    height: 84px; display: flex; align-items: center; justify-content: center;
+    padding: 0 14px;
+  }
+  /* 图标底牌 */
+  .g-icon {
+    display: block; width: 62px; height: 62px;
+    border-radius: 12px;
+    background: radial-gradient(circle at 30% 25%, #33445c, #1a2433 72%);
+    border: 1px solid rgba(160,200,240,.22);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+    padding: 7px;
+  }
+
+  /* 选中时的那一格放大一下 */
+  #gainPick[data-phase="done"] .g-box.picked .g-icon { transform: scale(1.12); }
+  .g-box.picked { border-color: #ffe27a; box-shadow: 0 0 26px rgba(255,220,110,.55); }
+
+
+    /* ---- 右上角：敌人速度 ---- */
+    #enemySpeed {
+      /* 放在 #status（角色速度，top:10px）下面，别盖住它 */
+      position: fixed; top: 62px; right: 10px;
+      display: flex; align-items: baseline; gap: 6px;
+      padding: 6px 14px; border-radius: 999px;
+      background: rgba(0,0,0,.55);
+      color: #fff;
+      font-size: 15px; font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      z-index: 35;
+      transition: color .18s;
+    }
+    #enemySpeed .es-label { font-size: 11px; opacity: .72; font-weight: 400; }
+    #enemySpeed .es-unit  { font-size: 11px; opacity: .72; font-weight: 400; }
+    /* 被撞碎障碍物减速时变成冷色，一眼能看出来 */
+    #enemySpeed.slowed { color: #7fd4ff; }
+
+    /* [关闭] 右上角俯视检查框：debugTopView 已关，但它的边框 DOM 还在，
+       这里把整个元素隐藏掉。想恢复就把这条删掉。 */
+    #topViewFrame { display: none !important; }
+  </style>
+</head>
+<body data-mode="boot">
+
+  <!-- 左下角操作说明：**默认显示**（进游戏就能看到），按 Tab 可显示/关闭（规则见上面 #tip 的 CSS）。
+       [改] 内容按需求精简成这三行；原来那两行（障碍物踩踏 / 落雷预警）已删。 -->
+  <div id="tip">
+    Tab显示/关闭<br>
+    WSAD移动|空格跳跃|鼠标控制视角<br>
+    E冲刺|R暂停
+  </div>
+  <div id="status"></div>
+
+  <!-- 增益图标栏：技能图标 E 上方，从下往上堆。内容由 ui.js 的 renderBuffBar 填 -->
+  <div id="buffBar"></div>
+
+  <div id="skill">
+    <div id="skillFill"></div>
+    <span id="skillText">E</span>
+  </div>
+
+  <!-- 蜜瓜图标：在技能图标下方。像素画风用 SVG 的 shape-rendering="crispEdges"（不抗锯齿=像素感） -->
+  <div id="melon">
+    <svg id="melonArt" viewBox="0 0 10 10" shape-rendering="crispEdges" aria-hidden="true">
+      <!-- 瓜蒂 -->
+      <rect class="mStem"  x="4" y="0" width="2" height="1"/>
+      <!-- 瓜皮：一圈由宽到窄的方块，堆出圆的轮廓 -->
+      <rect class="mRind"  x="3" y="1" width="4" height="1"/>
+      <rect class="mRind"  x="2" y="2" width="6" height="1"/>
+      <rect class="mRind"  x="1" y="3" width="8" height="4"/>
+      <rect class="mRind"  x="2" y="7" width="6" height="1"/>
+      <rect class="mRind"  x="3" y="8" width="4" height="1"/>
+      <!-- 瓜瓤 -->
+      <rect class="mFlesh" x="3" y="2" width="4" height="1"/>
+      <rect class="mFlesh" x="2" y="3" width="6" height="4"/>
+      <rect class="mFlesh" x="3" y="7" width="4" height="1"/>
+      <!-- 高光 -->
+      <rect class="mShine" x="3" y="3" width="2" height="2"/>
+    </svg>
+    <span id="melonCount">0</span>
+    <span id="melonPop"></span>
+    <span id="melonKey">F</span>
+  </div>
+
+  <!-- 额外主动技能栏：蜜瓜下方，G 键使用。内容由 ui.js 的 renderExtBar 填 -->
+  <div id="topViewFrame"></div>
+  <!-- 右上角：敌人当前移动速度（基础速度 × 减速倍率） -->
+  <div id="enemySpeed">
+    <span class="es-label">敌人</span>
+    <span id="enemySpeedValue">0.00</span>
+    <span class="es-unit">m/s</span>
+  </div>
+  <div id="staminaHUD">
+    <span class="st-label">体力</span>
+    <div class="st-bar"><div class="st-fill" id="staminaFill"></div></div>
+  </div>
+  <div id="extBar"></div>
+
+  <div id="hud">
+    <span id="hudTimer">0.0 / 300 秒</span>
+  </div>
+
+  <!-- 当前天气。天气会改玩法（暴雨有转向惯性），玩家必须一眼看到今天是什么天 -->
+  <!-- 左上角 HUD 组：难度 + 天气。顺序 = 难度在前、天气在后（用户要求的"难度图标在环境左侧"） -->
+  <div id="hudLeft">
+    <div id="difficulty" data-d="normal"><i id="diffIcon"></i><span id="diffName">普通</span></div>
+    <div id="weather" data-w="clear"><i id="weatherDot"></i><span id="weatherName">晴天</span></div>
+  </div>
+
+  <!-- 三选一增益抽取（仅简单模式）。显隐由 body[data-gain="open"] 驱动，不用 hidden。 -->
+  <div id="gainPick" data-phase="rolling">
+    <div class="gp-title">选 择 增 益</div>
+    <div class="gp-row">
+      <div class="g-slot">
+        <div class="g-box" id="gainBox0" data-i="0"><div class="g-strip" id="gainStrip0"></div></div>
+        <button type="button" class="g-info" data-i="0">详情</button>
+        <div class="g-desc" id="gainDesc0" hidden></div>
+      </div>
+      <div class="g-slot">
+        <div class="g-box" id="gainBox1" data-i="1"><div class="g-strip" id="gainStrip1"></div></div>
+        <button type="button" class="g-info" data-i="1">详情</button>
+        <div class="g-desc" id="gainDesc1" hidden></div>
+      </div>
+      <div class="g-slot">
+        <div class="g-box" id="gainBox2" data-i="2"><div class="g-strip" id="gainStrip2"></div></div>
+        <button type="button" class="g-info" data-i="2">详情</button>
+        <div class="g-desc" id="gainDesc2" hidden></div>
+      </div>
+    </div>
+    <button type="button" id="gainStopBtn">停 止</button>
+    <div class="gp-hint" id="gainHint"></div>
+  </div>
+
+  <div id="overlay">
+    <div class="panel" id="panelMenu">
+      <h1>蜜瓜大逃亡</h1>
+      <!-- [改] 开始界面只保留三样：游戏名、选择地图、开始按钮（用户要求）。
+           删掉的是：角色名（.cast）和整段操作/落雷说明段落。
+           ⚠️ 这些元素一旦删掉，ui.js 里对应的填充代码也一并删了（否则是死代码）。 -->
+      <div class="picker">
+        <label>选择地图</label>
+        <!-- ⚠️ 原生 <select> 的 <option> **只能渲染纯文本**，放不了图案
+               （option 上设 background-image 在 Chrome/Edge 里不生效）。
+               所以：这个 select 退居"**值的事实源**"（视觉隐藏），
+               ui.js 的 getPickedWeather() 照旧读它的 value —— JS 逻辑零改动；
+               真正的下拉开在下面的 .pick 里，由 JS 从这份 option 列表生成。
+               ⭐ 好处：天气列表**仍然只有这一份数据源**，加/改天气只改这里。 -->
+        <select id="mapPick" class="pick-native" aria-hidden="true" tabindex="-1">
+          <!-- [改] 「随机（重来也是随机）」→ **「随机」**（用户要求：去掉括号里的内容）。
+               括号里那句是说"重来不会保持本局地图"的 —— 功能没变，只是不写在选项里了。 -->
+          <option value="random">随机</option>
+          <optgroup label="白天" id="pickDay">
+            <option value="clear|day">晴天 · 白天</option>
+            <option value="rain|day">暴雨 · 白天</option>
+            <option value="snow|day">暴雪 · 白天</option>
+            <option value="haze|day">雾霾 · 白天</option>
+            <option value="hail|day">冰雹 · 白天</option>
+          </optgroup>
+          <optgroup label="夜晚" id="pickNight">
+            <option value="clear|night">晴天 · 夜晚</option>
+            <option value="rain|night">暴雨 · 夜晚</option>
+            <option value="snow|night">暴雪 · 夜晚</option>
+            <option value="haze|night">雾霾 · 夜晚</option>
+            <option value="hail|night">冰雹 · 夜晚</option>
+          </optgroup>
+          <!-- 「还没做」分组已删：冰雹做完了，沙尘暴按需求取消制作 -->
+        </select>
+
+        <!-- 可视下拉（马赛克天气图案由 ui.js 画出来塞进 <img>） -->
+        <div class="pick" id="pick">
+          <button type="button" class="pick-head" id="pickHead"
+                  aria-haspopup="listbox" aria-expanded="false">
+            <img class="pick-chip" id="pickHeadChip" alt="">
+            <span class="pick-text" id="pickHeadText">随机</span>
+            <span class="pick-arrow">▾</span>
+          </button>
+          <ul class="pick-menu" id="pickMenu" role="listbox" hidden></ul>
+        </div>
+      </div>
+      <!-- [新] 选择难度。和上面"选择地图"同一套组件（原生 select 当值的事实源 +
+           可视下拉由 ui.js 生成），所以样式完全复用 .picker / .pick。
+           ⚠️ id 都要用 diff 前缀，别和天气的 pickHead / pickMenu 撞。 -->
+      <div class="picker">
+        <label>选择难度</label>
+        <select id="diffPick" class="pick-native" aria-hidden="true" tabindex="-1">
+          <option value="easy">简单</option>
+          <option value="normal" selected>普通</option>
+          <option value="hard">困难</option>
+        </select>
+        <div class="pick" id="diffPickWrap">
+          <button type="button" class="pick-head" id="diffHead"
+                  aria-haspopup="listbox" aria-expanded="false">
+            <img class="pick-chip" id="diffHeadChip" alt="">
+            <span class="pick-text" id="diffHeadText">普通</span>
+            <span class="pick-arrow">▾</span>
+          </button>
+          <ul class="pick-menu" id="diffMenu" role="listbox" hidden></ul>
+        </div>
+      </div>
+      <button data-action="start">开始</button>
+    </div>
+
+    <div class="panel" id="panelPause">
+      <!-- [改] 只保留三个按键（用户要求：其他字全去掉）：
+           删掉了 <h1>已暂停</h1> 和那行"按 R 或点按钮继续 / 重来保持本局地图…"的说明。
+           （面板白底也一并去掉了，见上面 #panelPause 的 CSS —— 现在按钮直接浮在暂停底图上。）
+           ⚠️ 这两行注释是**代码注释**，不会显示在界面上，保留是为了记住设计原因。 -->
+      <button data-action="resume">继续游戏</button>
+      <!-- 暂停面板的「重来」—— 和结算面板一样走 restart。
+           重来保持"开局选的地图"（选了"随机"就还是随机）。 -->
+      <button data-action="restart" class="ghost">重来</button>
+      <!-- [新] 回开始界面：回那儿才能换地图。和"重来"分开成两个按钮，
+           否则玩家想换地图时只能先重来、再自己想办法回菜单。 -->
+      <button data-action="toMenu" class="ghost">回到开始界面</button>
+    </div>
+
+    <div class="panel" id="panelGameover">
+      <h1 id="gameoverTitle"></h1>
+      <!-- [改] 副标题 <p id="gameoverDetail"> 已删（用户要求：除了"被抓住了"四个字不再有其他文字）。
+           ⚠️ 它占的空间（12px×1.5 行高 + 16px 下边距 = 34px）被**挪到了 h1 的下边距里**
+              （见下面 #panelGameover h1 的 margin-bottom: 43px）——
+              因为面板是 flex 居中的，直接删会让面板变矮、整体下移，标题位置就变了。
+              这样面板总高不变 ⇒ 标题和两个按钮的位置都**和改之前一模一样**。 -->
+      <button data-action="restart">重来</button>
+      <button data-action="toMenu" class="ghost">回到开始界面</button>
+    </div>
+
+    <div class="panel" id="panelBoot">
+      <h1>正在加载地图</h1>
+      <p id="bootStage">正在准备…</p>
+      <div id="bootBarOuter"><div id="bootBar"></div></div>
+      <p id="bootPct">0%</p>
+    </div>
+
+    <div class="panel" id="panelError">
+      <h1>启动失败</h1>
+      <p id="bootErrorText">请打开控制台查看详细错误</p>
+      <button data-action="reload">重新加载</button>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
