@@ -85,6 +85,8 @@ const FRAG = /* glsl */ `
   uniform float uHasMap;      // 0 = 没有贴图，用 uColor 纯色
   uniform vec3  uColor;       // 无贴图时的固有色
   uniform float uAlbedoSat;   // 固有色饱和度（<1 = 向灰度靠，用来压平地块之间的色差）
+  uniform vec3  uTintColor;   // 色相覆盖色（金色蜜瓜用）
+  uniform float uTintAmount;  // 覆盖强度：0 = 不覆盖，1 = 完全替换色相、保留明暗
   uniform float uAlphaTest;   // >0 时做 alpha 裁剪（树叶、栅栏这类 MASK 材质）
 
   // ---- 法线贴图 ----
@@ -201,6 +203,17 @@ const FRAG = /* glsl */ `
     //   1.0 = 完全不处理；0.85 = 轻微；0.7 = 明显变灰。
     float _lum = dot(albedo, vec3(0.299, 0.587, 0.114));
     albedo = mix(vec3(_lum), albedo, uAlbedoSat);
+
+    // 色相覆盖（金色蜜瓜）
+    //   只替换色相、保留原贴图的明暗结构 —— 贴图纹路还在，但整体变成金色。
+    //   用 uColor 乘不出这个效果：绿色 × 金色 = 暗黄绿，越乘越脏。
+    if (uTintAmount > 0.001) {
+      // 0.45 是保底亮度：贴图暗部（网纹的阴影）也保持金色，
+      //   否则只有亮部发金、暗部发黑，看起来像"脏黄"而不是"镀金"。
+      //   参考对象是 melon-shot.js 里那个纯金球（无贴图，整体 0xffd76a）。
+      vec3 tinted = uTintColor * clamp(0.45 + _lum * 1.0, 0.0, 1.5);
+      albedo = mix(albedo, tinted, uTintAmount);
+    }
 
     // ---------- 2. 几何量 ----------
     vec3 N = normalize(vNormalW);
@@ -386,6 +399,11 @@ export function createStyleMaterial(opts = {}) {
       uHasMap: { value: 0 },
       uColor: { value: new THREE.Color(0xffffff) },
       uAlphaTest: { value: 0 },
+      // 色相覆盖：逐材质独立，不能放进 STYLE_UNIFORMS
+      //   （放进去的话 Object.assign 会让所有材质共享同一个值，
+      //    金色蜜瓜会把全场景都染金）
+      uTintColor: { value: new THREE.Color(0xffffff) },
+      uTintAmount: { value: 0.0 },
       uNormalMap: { value: null },
       uHasNormalMap: { value: 0 },
       uNormalScale: { value: 1 },

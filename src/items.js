@@ -22,8 +22,8 @@ const FALLBACK_MATERIAL = createStyleMaterial({ color: CONFIG.item.fallbackColor
 const GOLD_TINT = new THREE.Color(0xffd76a);
 const GOLD_EMISSIVE = 0xffcc55;
 const GOLD_EMISSIVE_COLOR = new THREE.Color(0xffcc55);   // 给自研材质用（每帧乘强度）
-const GOLD_TINT_RATIO = 0.55;      // 往原色里混多少金色（"加一层淡金"）
-const GOLD_EMISSIVE_INTENSITY = 0.5;
+const GOLD_TINT_RATIO = 0.80;      // [调] 0.55 → 0.80：混金比例加大，硬光下也看得出偏黄
+const GOLD_EMISSIVE_INTENSITY = 0.55;  // [对齐] 和 melon-shot.js 的发射蜜瓜一致（0.55）
 const GOLD_PULSE_HZ = 0.8;         // 自发光呼吸频率（次/秒）
 
 let items = [];
@@ -43,6 +43,10 @@ function applyGoldenLook(item) {
     if (!o.isMesh || !o.material) return;
 
     const m = o.material.clone();
+    // ⚠️ Material.clone() 只复制 three 已知的标准属性，
+    //    自定义标记 isStyleMaterial 不会跟着过来 —— 不补这一行，
+    //    clone 出来的材质永远走不到下面的分支，金光完全失效。
+    if (o.material.isStyleMaterial) m.isStyleMaterial = true;
     o.material = m;
 
     if (m.isStyleMaterial) {
@@ -51,9 +55,12 @@ function applyGoldenLook(item) {
       //    这里把共享参数重新指回去，只保留 uColor / uEmissive 的独立副本。
       Object.assign(m.uniforms, STYLE_UNIFORMS);
 
-      // 外表加一层淡金
-      m.uniforms.uColor.value.lerp(GOLD_TINT, GOLD_TINT_RATIO);
-      // 散发金光（自发光直接加在结果上，不受光照影响）
+      // 用 shader 的色相覆盖做"镀金"：
+      //   uColor 是**乘**在贴图上的，绿色蜜瓜 × 金色 = 暗黄绿，越乘越脏。
+      //   uTintAmount 是在 shader 里直接替换色相、保留明暗，才是真的"变成金色"。
+      m.uniforms.uTintColor.value.copy(GOLD_TINT);
+      m.uniforms.uTintAmount.value = 1.0;
+      // 再叠自发光，让它暗处也发亮
       m.uniforms.uEmissive.value
         .copy(GOLD_EMISSIVE_COLOR)
         .multiplyScalar(goldenBaseIntensity);
@@ -104,6 +111,7 @@ export async function initItems() {
     // [阶段 3.5] 换成自研材质（和地图同一套光照）
     //   只转 baseModel 一次：refreshItems 里 clone() 出来的蜜瓜共享材质，不用重复转。
     convertMapMaterials(baseModel, { label: '蜜瓜' });
+
     console.log('✅ 蜜瓜道具模型加载成功');
   } catch (err) {
     console.warn('⚠️ 蜜瓜模型加载失败，使用黄色方块：', err);
