@@ -955,6 +955,10 @@
     /* 被撞碎障碍物减速时变成冷色，一眼能看出来 */
     #enemySpeed.slowed { color: #7fd4ff; }
 
+    /* 右上角敌人速度：只在追逐进行中显示，菜单/暂停/结算一律隐藏
+       （data-mode 由 setUIMode 维护，和 buffBar/staminaHUD 用同一套机制） */
+    body:not([data-mode="playing"]) #enemySpeed { display: none; }
+
     /* [关闭] 右上角俯视检查框：debugTopView 已关，但它的边框 DOM 还在，
        这里把整个元素隐藏掉。想恢复就把这条删掉。 */
     #topViewFrame { display: none !important; }
