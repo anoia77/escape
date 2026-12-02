@@ -6,7 +6,7 @@ import { CONFIG, applyDifficulty, getDifficulty } from './config.js';
 import { consumeExtSkillKey, consumeExtSkillCycle, consumeMelonShoot, input, initInput, consumePauseToggle, consumeSkill, consumeCoordToggle, consumeLineToggle, consumeHelpToggle } from './input.js';
 import { setUIMode, renderHUD, renderMelonHUD, resetMelonHUD, renderStamina, renderWeatherHUD, resetWeatherHUD, getPickedWeather, initUI, showBootError, setBootProgress, setTipVisible, getPickedDifficulty, renderDifficultyHUD, resetDifficultyHUD, renderBuffBar, resetBuffBar, renderExtBar, resetExtBar,
   renderEnemySpeed,
-  showBuffIntro, toggleBuffDetail
+  showBuffIntro, toggleBuffDetail, renderSlots, showConfirm, showNotice
 } from './ui.js';
 import { initWorld, onResize, scene, renderer, updateSun, clampToMap, dirLight, ambientLight } from './world.js';
 import { createStyleMaterial, syncStyleUniforms } from './materials/style-mat.js';
@@ -14,6 +14,10 @@ import { convertMapMaterials } from './materials/convert.js';
 import { initPostFX, resizePostFX, renderPostFX, updatePostFX } from './postfx.js';
 import { rollEnemyBuff, updateEnemyBuff, resetEnemyBuff } from './enemy-buff.js';
 import { initSky, updateSky } from './sky.js';
+import {
+  listSlots, createSlot, loadSlot, getActiveSlot, setActiveSlot,
+  recordGame, getActiveSave, renameSlot as renameSlotData, deleteSlot as deleteSlotData, clearActiveSlot
+} from './save.js';
 
 // ===================== 调试：角色俯视小窗 =====================
 // 从角色正上方 2.5 米往下看，渲染到屏幕右上角的小视口。
@@ -68,6 +72,7 @@ const timer = new THREE.Timer();
 const state = {
   mode: 'menu',
   result: null,                     // 'win' | 'lose'，仅 gameover 时有效
+  lastRecord: null,                 // 上一局的存档记录结果（新纪录标记等）
   loseReason: null,                 // 'caught' | 'lightning'，决定结算界面显示什么
   survivedSec: 0,
   currentSpeed: CONFIG.player.baseSpeed,
@@ -132,7 +137,10 @@ function getCurrentSpeed() {
   return P.baseSpeed * mult * hailMul * gainMul * arcMul;
 }
 
-// 天空云的漂移需要连续时间（重开一局不重置，否则云会跳一下）
+/** 正在改名的槽位号（null = 没有） */
+let renamingSlot = null;
+
+// 天空云的漂移需要连续时间（重开一局不重置，否则云会跳一下)
 let skyTime = 0;
 const _skySun = new THREE.Vector3();
 
@@ -141,6 +149,9 @@ function setMode(next, result = null) {
   state.mode = next;
   state.result = result;
   setUIMode(next, state);
+
+  // [新] 进入结算界面时，把这一局的成绩写进当前存档（只记一次）
+  if (next === 'gameover') recordRun();
 
   if (next === 'playing') {
     // 指针锁定必须在用户手势里调用（下面的按钮点击本身就是手势）。
@@ -237,10 +248,38 @@ function resetGame(usePick = false) {
 }
 
 /**
+ * 把这一局的成绩写进当前存档。
+ * 没有存档（理论上不会发生，因为进游戏必须先选存档）就静默跳过。
+ */
+function recordRun() {
+  const slot = getActiveSlot();
+  if (!slot) return;
+  const r = recordGame(slot, {
+    time: state.survivedSec,
+    melon: state.melonCount,
+    caught: state.result === 'lose',
+    weather: `${CONFIG.weather.current}|${CONFIG.weather.isNight ? 'night' : 'day'}`,
+    difficulty: getDifficulty().id
+  });
+  state.lastRecord = r;
+  if (r.gainedPoints > 0) {
+    console.log(`[存档] 槽位 ${slot}：+${r.gainedPoints} 积分` +
+      (r.isBestTime ? '，新纪录！' : ''));
+  }
+}
+
+/**
  * 进入游戏。
  * 困难模式会先弹「敌人增益说明」，玩家点确认后才真正开始。
  */
 function beginGame() {
+  // 没有选存档就开局：说明流程被绕过（存档被删了、或者直接调 beginGame）
+  //   → 退回标题页并明确提示，而不是静默什么都不发生
+  if (!getActiveSave()) {
+    setMode('title');
+    showNotice('还没有选择存档', '请先新建或读取一个存档');
+    return;
+  }
   resetGame(true);
   const buff = enemy?.userData?.buffId;
   if (buff) {
@@ -970,6 +1009,68 @@ async function initGame() {
     // addStyleTestCube(scene, player);
 
     initUI({
+      // [新] 存档流程
+      newSave: () => {
+        const id = createSlot();
+        if (id == null) {
+          showNotice('存档已满', '最多只能有 5 个存档，请先删除一个');
+          return;
+        }
+        setActiveSlot(id);
+        setMode('menu');
+      },
+      openSlots: () => {
+        renamingSlot = null;
+        renderSlots(listSlots());
+        setMode('slots');
+      },
+      pickSlot: (id) => {
+        // 列表渲染之后存档可能被删掉了（另一个标签页 / 清过缓存）
+        if (!loadSlot(id)) {
+          showNotice('这个存档已经不存在了', '请重新选择一个存档');
+          renderSlots(listSlots());
+          return;
+        }
+        setActiveSlot(id);
+        setMode('menu');
+      },
+      // ---- 存档管理 ----
+      deleteSlot: (id) => {
+        const slot = listSlots().find((x) => x.id === id);
+        if (!slot || slot.empty) return;
+        showConfirm(
+          `确定删除「${slot.name}」吗？`,
+          '删除后无法恢复',
+          () => {
+            deleteSlotData(id);
+            if (getActiveSlot() === id) clearActiveSlot();   // 删的是当前存档就清掉
+            renamingSlot = null;
+            renderSlots(listSlots());
+          }
+        );
+      },
+      renameSlot: (id) => {
+        renamingSlot = id;
+        renderSlots(listSlots(), renamingSlot);
+      },
+      commitRename: (id, name) => {
+        renamingSlot = null;
+        const clean = (name || '').trim();
+        if (!clean) {                          // 空名字：直接取消，保持原名
+          renderSlots(listSlots());
+          return;
+        }
+        // 最多 6 个字符（一个汉字算 1），超了截断
+        const short = Array.from(clean).slice(0, 6).join('');
+        renameSlotData(id, short);
+        renderSlots(listSlots());
+      },
+      cancelRename: () => {
+        renamingSlot = null;
+        renderSlots(listSlots());
+      },
+      // 从地图页或存档页回标题页。当前槽位保留 —— 玩家可能只是想换个存档看看。
+      backToTitle: () => setMode('title'),
       start: () => beginGame(),                              // 开始：困难模式会先看增益说明
       resume: () => setMode('playing'),
       buffDetail: () => toggleBuffDetail(),
@@ -995,7 +1096,7 @@ async function initGame() {
       hadPointerLock = locked;
     });
 
-    setMode('menu');          // 进门先停在开始界面，实体全部冻结
+    setMode('title');         // [新] 先进标题页：新建 / 读取存档
 
     timer.connect(document);
     timer.reset();

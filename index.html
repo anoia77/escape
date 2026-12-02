@@ -502,10 +502,44 @@
       font-size: 13.5px; line-height: 1.8; color: #374151;
     }
 
+    /* ---- 通用确认弹窗（存档删除等）---- */
+    #confirmMask {
+      position: fixed; inset: 0; z-index: 4000;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(6,10,20,.62);
+      backdrop-filter: blur(2px);
+    }
+    /* ⚠️ 必须显式处理 [hidden]：上面的 display:flex 会盖掉 hidden 属性自带的
+       display:none（CSS 规则优先级高于 UA 样式表），导致弹窗一开始就挂在屏幕上。 */
+    #confirmMask[hidden] { display: none; }
+    .confirm-card {
+      min-width: 300px; max-width: 80vw;
+      background: #fff; color: #1f2937;
+      border-radius: 14px; padding: 22px 24px 18px;
+      box-shadow: 0 18px 50px rgba(0,0,0,.45);
+      text-align: center;
+    }
+    .confirm-title { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
+    .confirm-sub { font-size: 13px; color: #6b7280; margin-bottom: 18px; }
+    .confirm-btns { display: flex; gap: 10px; }
+    .confirm-btns button {
+      flex: 1 1 0; font-family: inherit; font-size: 14px;
+      padding: 10px 0; border-radius: 9px; border: 0; cursor: pointer;
+    }
+    .confirm-btns button.ghost { background: #eef1f5; color: #374151; }
+    .confirm-btns button.ghost:hover { background: #e2e6eb; }
+    .confirm-btns button.danger { background: #e24b4a; color: #fff; }
+    /* 单按钮提示（存档已满等）：没有 ghost/danger 类，给一个主色 */
+    .confirm-btns button:not(.ghost):not(.danger) { background: #2563eb; color: #fff; }
+    .confirm-btns button:not(.ghost):not(.danger):hover { background: #1d4ed8; }
+    .confirm-btns button.danger:hover { background: #cf3f3e; }
+
     /* ---- 开始界面（body[data-mode="menu"]）：铺一张底图 ---- */
     /* 只在 menu 状态生效 —— 暂停 / 结算 / 报错面板仍走原来的纯色遮罩。
        两层叠加：上面一层半透明压暗（保证面板文字读得清），下面才是图。 */
-    body[data-mode="menu"] #overlay {
+    body[data-mode="menu"] #overlay,
+    body[data-mode="title"] #overlay,
+    body[data-mode="slots"] #overlay {
       background:
         linear-gradient(rgba(6,10,20,.58), rgba(6,10,20,.74)),
         url('/ui/start-screen.jpg') center/cover no-repeat;
@@ -617,6 +651,85 @@
     }
     body[data-mode="menu"] #panelMenu button.ghost { background: rgba(255,255,255,.14); color: #fff; }
     body[data-mode="menu"] #panelMenu button.ghost:hover { background: rgba(255,255,255,.24); }
+
+    /* ---- 标题页（新建 / 读取存档）---- */
+    body[data-mode="title"] #panelTitle,
+    body[data-mode="slots"] #panelSlots {
+      background: transparent;
+      color: #fff;
+      box-shadow: none;
+    }
+    #panelTitle { min-width: 300px; }
+    #panelTitle h1 { font-size: 40px; letter-spacing: 4px; margin-bottom: 34px; }
+
+    /* ---- 存档选择页：5 个框并排 ---- */
+    #panelSlots { min-width: 720px; max-width: 92vw; }
+    #panelSlots h1 { font-size: 22px; margin-bottom: 22px; }
+    .slot-row {
+      display: flex; gap: 12px; justify-content: center;
+      margin-bottom: 20px;
+    }
+    .slot-card {
+      flex: 1 1 0; min-width: 0;
+      padding: 14px 10px 12px;
+      border-radius: 12px;
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.22);
+      color: #fff;
+      font-family: inherit;
+      cursor: pointer;
+      text-align: center;
+      transition: background .15s, transform .15s, border-color .15s;
+    }
+    .slot-card:hover:not(.is-empty) {
+      background: rgba(255,255,255,.20);
+      border-color: rgba(255,255,255,.5);
+      transform: translateY(-2px);
+    }
+    .slot-card.is-empty {
+      cursor: default;
+      background: rgba(255,255,255,.04);
+      border-style: dashed;
+      border-color: rgba(255,255,255,.16);
+      color: rgba(255,255,255,.38);
+    }
+    .slot-name { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+    .slot-lv {
+      display: inline-block;
+      font-size: 11px; line-height: 1;
+      padding: 3px 7px; border-radius: 999px;
+      background: rgba(158,203,255,.28); color: #dceaff;
+      margin-bottom: 8px;
+    }
+    .slot-points { font-size: 17px; font-weight: 600; color: #ffe08a; }
+    .slot-points sub { font-size: 10px; font-weight: 400; color: rgba(255,255,255,.55); margin-left: 3px; }
+    .slot-empty-text { font-size: 12px; padding: 22px 0; }
+
+    /* 卡片内操作按钮：删除在上、改名在下 */
+    .slot-actions {
+      display: flex; flex-direction: column; gap: 4px;
+      margin-top: 10px;
+    }
+    .slot-act {
+      font-family: inherit; font-size: 11px; line-height: 1;
+      padding: 6px 0; border-radius: 6px;
+      background: rgba(255,255,255,.13);
+      border: 0; color: #fff; cursor: pointer;
+      transition: background .12s;
+    }
+    .slot-act:hover { background: rgba(255,255,255,.26); }
+    .slot-act.danger { color: #ffb8b8; }
+    .slot-act.danger:hover { background: rgba(226,75,74,.5); color: #fff; }
+
+    /* 改名态 */
+    .slot-rename {
+      width: 100%; box-sizing: border-box;
+      font-family: inherit; font-size: 14px; text-align: center;
+      padding: 6px 4px; border-radius: 6px;
+      background: rgba(255,255,255,.92); border: 0; color: #15202e;
+      outline: 2px solid rgba(158,203,255,.9);
+    }
+    .slot-rename-hint { font-size: 10px; color: rgba(255,255,255,.5); margin-top: 8px; }
 
     /* ---- 左上角 HUD 组：难度 + 天气并排 ----
        [新] 加了难度之后两个标签要自动排在一起，所以外面套一层 flex 容器。
@@ -779,12 +892,16 @@
     /* ---- 显隐完全由 <body data-mode="..."> 驱动，这是界面状态的唯一真相源 ---- */
     body[data-mode="boot"] #overlay,
     body[data-mode="menu"] #overlay,
+    body[data-mode="title"] #overlay,
+    body[data-mode="slots"] #overlay,
     body[data-mode="paused"] #overlay,
     body[data-mode="gameover"] #overlay,
     body[data-mode="error"] #overlay { display: flex; }
 
     body[data-mode="boot"] #panelBoot,
     body[data-mode="menu"] #panelMenu,
+    body[data-mode="title"] #panelTitle,
+    body[data-mode="slots"] #panelSlots,
     body[data-mode="paused"] #panelPause,
     body[data-mode="gameover"] #panelGameover,
     body[data-mode="error"] #panelError { display: block; }
@@ -799,6 +916,8 @@
     /* 开始界面和结算界面不需要开发用的状态栏（出错时走 error 模式，那个会显示） */
     body[data-mode="boot"] #status,
     body[data-mode="menu"] #status,
+    body[data-mode="title"] #status,
+    body[data-mode="slots"] #status,
     body[data-mode="gameover"] #status { display: none; }
 
     /* ---- 启动加载条：3D 地图有 154 MB，必须让玩家看到进度 ---- */
@@ -1076,6 +1195,20 @@
        padding:8px 12px;border-radius:8px;pointer-events:none;white-space:pre;"></div>
 
   <div id="overlay">
+    <!-- [新] 标题页：新建存档 / 读取存档 -->
+    <div class="panel" id="panelTitle">
+      <h1>蜜瓜大逃亡</h1>
+      <button data-action="newSave">新建存档</button>
+      <button class="ghost" data-action="openSlots">读取存档</button>
+    </div>
+
+    <!-- [新] 存档选择：5 个槽位并排 -->
+    <div class="panel" id="panelSlots">
+      <h1>选择存档</h1>
+      <div class="slot-row" id="slotRow"></div>
+      <button class="ghost" data-action="backToTitle">返回</button>
+    </div>
+
     <div class="panel" id="panelMenu">
       <h1>蜜瓜大逃亡</h1>
       <!-- [改] 开始界面只保留三样：游戏名、选择地图、开始按钮（用户要求）。
@@ -1142,6 +1275,21 @@
         </div>
       </div>
       <button data-action="start">开始</button>
+      <button class="ghost" data-action="backToTitle">返回首页</button>
+    </div>
+
+    <!-- [新] 通用确认弹窗：不参与 data-mode，直接控制 display
+         —— 这样可以在任何界面（目前是存档页）叠一个白底卡片，
+            风格和「本局敌人增益」那个说明面板一致。 -->
+    <div id="confirmMask" hidden>
+      <div class="confirm-card">
+        <div class="confirm-title" id="confirmTitle"></div>
+        <div class="confirm-sub" id="confirmSub"></div>
+        <div class="confirm-btns">
+          <button type="button" class="ghost" data-confirm="no">否</button>
+          <button type="button" class="danger" data-confirm="yes">是</button>
+        </div>
+      </div>
     </div>
 
     <!-- 困难模式：开局先说明敌人拿到了什么增益 -->

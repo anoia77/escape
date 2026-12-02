@@ -36,6 +36,8 @@ export function setTipVisible(v) {
  * 切换整体界面状态。
  * @param mode 'menu' | 'playing' | 'paused' | 'gameover'
  */
+let _handlers = null;
+
 export function setUIMode(mode, state) {
   document.body.dataset.mode = mode;
 
@@ -313,7 +315,30 @@ export function initUI(handlers) {
   const overlay = $('overlay');
   if (!overlay) return;
 
+  _handlers = handlers;   // renderSlots 里绑改名输入框要用
+
   overlay.addEventListener('click', (e) => {
+    // [新] 存档卡片内部的操作按钮：删除 / 改名（要先于卡片选中处理）
+    const act = e.target.closest('[data-del], [data-ren]');
+    if (act) {
+      e.stopPropagation();
+      if (act.dataset.del) {
+        if (handlers.deleteSlot) handlers.deleteSlot(parseInt(act.dataset.del, 10));
+      } else if (act.dataset.ren) {
+        if (handlers.renameSlot) handlers.renameSlot(parseInt(act.dataset.ren, 10));
+      }
+      return;
+    }
+
+    // 卡片本身：点击进入该存档
+    const card = e.target.closest('.slot-card[data-slot]');
+    if (card) {
+      if (card.classList.contains('is-empty')) return;
+      if (card.querySelector('.slot-rename')) return;    // 改名态不触发进入
+      if (handlers.pickSlot) handlers.pickSlot(parseInt(card.dataset.slot, 10));
+      return;
+    }
+
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
 
@@ -837,4 +862,144 @@ export function toggleBuffDetail() {
   if (!desc) return;
   desc.hidden = !desc.hidden;
   if (btn) btn.textContent = desc.hidden ? '说明' : '收起';
+}
+
+// ===================== 存档槽位渲染 =====================
+/**
+ * 把 5 个槽位画进 #slotRow。
+ *
+ * ⚠️ 卡片必须是 <div> 而不是 <button> —— 卡片内部还要放「删除 / 改名」两个按钮，
+ *    而 HTML 不允许 <button> 嵌套 <button>（浏览器会自动闭合，结构就乱了）。
+ *    所以卡片用 div + role="button"，键盘可访问性靠 tabindex 补。
+ *
+ * @param {Array} slots listSlots() 的返回值
+ * @param {number|null} renamingId 正在改名的槽位（渲染成输入框）
+ */
+export function renderSlots(slots, renamingId = null) {
+  const row = document.getElementById('slotRow');
+  if (!row) return;
+  row.innerHTML = '';
+
+  for (const s of slots) {
+    const el = document.createElement('div');
+    el.className = 'slot-card' + (s.empty ? ' is-empty' : '');
+    el.dataset.slot = String(s.id);
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+
+    if (s.empty) {
+      el.setAttribute('aria-disabled', 'true');
+      el.innerHTML = `
+        <div class="slot-name">槽位 ${s.id}</div>
+        <div class="slot-empty-text">空存档</div>`;
+    } else if (renamingId === s.id) {
+      // 改名态：名称换成输入框
+      el.innerHTML = `
+        <input class="slot-rename" type="text" maxlength="6"
+               value="${escapeHtml(s.name)}" aria-label="存档名称">
+        <div class="slot-rename-hint">回车保存 · Esc 取消</div>`;
+    } else {
+      el.innerHTML = `
+        <div class="slot-name">${escapeHtml(s.name)}</div>
+        <div class="slot-lv">Lv.${s.level}</div>
+        <div class="slot-points">${s.points}<sub>积分</sub></div>
+        <div class="slot-actions">
+          <button type="button" class="slot-act danger" data-del="${s.id}">删除存档</button>
+          <button type="button" class="slot-act" data-ren="${s.id}">修改名称</button>
+        </div>`;
+    }
+    row.appendChild(el);
+  }
+
+  // 改名态：绑定回车 / Esc / 失焦
+  const inp = row.querySelector('.slot-rename');
+  if (inp) {
+    const id = parseInt(inp.closest('.slot-card').dataset.slot, 10);
+    let done = false;
+
+    const commit = () => {
+      if (done) return;
+      done = true;
+      const v = inp.value.trim();
+      if (_handlers && _handlers.commitRename) _handlers.commitRename(id, v);
+    };
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      if (_handlers && _handlers.cancelRename) _handlers.cancelRename();
+    };
+
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+    // 失焦也保存（点别处等于确认），但 Esc/Enter 已经处理过的就不重复
+    inp.addEventListener('blur', () => setTimeout(commit, 0));
+
+    setTimeout(() => { inp.focus(); inp.select(); }, 0);
+  }
+}
+
+// ===================== 通用确认弹窗 =====================
+/**
+ * 弹一个白底确认卡片（风格和「本局敌人增益」一致），不用浏览器原生 confirm。
+ * @param {string} title 主问题
+ * @param {string} sub   副说明
+ * @param {Function} onYes 点「是」的回调
+ */
+function _confirmOpen(title, sub, buttonsHtml, onPick) {
+  const mask = document.getElementById('confirmMask');
+  if (!mask) return;
+  document.getElementById('confirmTitle').textContent = title;
+  document.getElementById('confirmSub').textContent = sub || '';
+
+  const btns = mask.querySelector('.confirm-btns');
+  btns.innerHTML = buttonsHtml;
+  mask.hidden = false;
+
+  const close = () => {
+    mask.hidden = true;
+    mask.onclick = null;
+  };
+
+  mask.onclick = (e) => {
+    const btn = e.target.closest('[data-confirm]');
+    if (!btn) {
+      if (e.target === mask) close();   // 点遮罩空白 = 取消
+      return;
+    }
+    const v = btn.dataset.confirm;
+    close();
+    onPick(v);
+  };
+}
+
+/**
+ * 双按钮确认（是 / 否）
+ */
+export function showConfirm(title, sub, onYes) {
+  _confirmOpen(
+    title, sub,
+    '<button type="button" class="ghost" data-confirm="no">否</button>' +
+    '<button type="button" class="danger" data-confirm="yes">是</button>',
+    (v) => { if (v === 'yes' && onYes) onYes(); }
+  );
+}
+
+/**
+ * 单按钮提示（只有「确定」）
+ */
+export function showNotice(title, sub) {
+  _confirmOpen(
+    title, sub,
+    '<button type="button" data-confirm="ok">确定</button>',
+    () => {}
+  );
+}
+
+/** 防止存档名里的特殊字符破坏 HTML */
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[c]);
 }
