@@ -176,8 +176,8 @@ export const CONFIG = {
     //   这些是"卡片式远景"，原来靠 PBR 的环境贴图看起来像远处建筑；
     //   换成自研材质（纯漫反射）后容易变成一块均匀的大灰面，挡住视野。
     //   ⚠️ 代价：远处的天际线会少一层，露出天空色。如果觉得空，把这个值调回 400。
-    skySpanThreshold: 400,       // 跨度超过这个值（米）的网格判为天空/背景
-    hideSkyMeshes: true,
+    skySpanThreshold: 550,       // [改] 400 → 550：400 会把 423/410 米的建筑误判成天空
+    hideSkyMeshes: false,   // [改] 打开地图自带的天空球（自制天空已关闭）
     // 给地图材质挂环境贴图。PBR 材质没有它会发白发灰、金属面变黑。
     // 只挂在地图的材质上，不动游戏自己的材质。
     addEnvironmentMap: true,
@@ -720,6 +720,7 @@ export const CONFIG = {
         lightningIntervalMul: 1.30,  // 落雷间隔 ×1.3（更稀疏 → 更好躲）
         itemRefreshMul: 1.00,        // 蜜瓜刷新间隔不变
         gain: { enabled: true },     // 三选一增益
+        enemyBuff: { enabled: false },   // [新] 敌人随机增益：只有困难才有
         staminaJumpCost: 25          // [新] 简单：跳 4 次（100/25）
       },
 
@@ -754,6 +755,32 @@ export const CONFIG = {
   },
 
   // ===================== 障碍物 =====================
+  // ===================== 困难模式：敌人随机增益 =====================
+  //   开局从三个里随机抽一个（概率相等），只在困难模式生效。
+  //   'speed'  移动速度 +5%
+  //   'immune' 免疫撞碎障碍物带来的减速
+  //   'arc'    获得电弧技能（自动释放）
+  enemyBuff: {
+    enabled: true,
+
+    speedMul: 1.10,              // 增益 speed：移动速度 ×1.10（+10%）
+
+    // 增益 arc：贴地电弧
+    arc: {
+      range: 60,                 // 最大前进距离（米）
+      speed: 20,                 // [改] 14 → 20：电弧更快，更难躲
+      length: 5,                 // 电弧本体长度（米）
+      width: 1,                  // 宽度（米）
+      cooldownSec: 20,           // 冷却时间
+      telegraphSec: 0.1,         // [改] 0.9 → 0.1：预警几乎瞬时（只剩反应时间）
+      // 命中效果：减速 20%，1 秒内线性恢复
+      slowAmount: 0.20,
+      slowDurationSec: 2.0,      // [改] 1 → 2：减速后 2 秒内线性恢复
+      color: 0x66ccff,           // 电弧颜色
+      telegraphAlpha: 0.22       // 地面预警的不透明度
+    }
+  },
+
   obstacle: {
     // [改] 数量 30 → 90；宽 1.8 → 3.6（一侧长度翻倍，变成长方体）
     count: 90,
@@ -1152,17 +1179,19 @@ export const CONFIG = {
       //        街道上会变成一团团"发光的东西"，很吓人。
       day: {
         fogNear: 1,
-        fogFar: 10,
+        fogFar: 7,
         fogColor: 0xc3c9cd,      // 灰白。比晴天天空(0x87ceeb)脏、比纯白灰
         skyColor: null,
         mistColor: 0xf2f6f8
       },
       night: {
         fogNear: 1,
-        fogFar: 8,
-        fogColor: 0x14181e,      // 近黑的冷灰 —— 比纯黑亮一点，才看得出是"雾"不是"空"
+        fogFar: 7,
+        // [改] 0x14181e → 0x39414d：原来亮度只有 8%，整屏几乎纯黑；
+        //   提到约 25%，远处是"浑浊的暗灰"，还能看出是雾而不是没渲染。
+        fogColor: 0x39414d,
         skyColor: null,
-        mistColor: 0x2a3038
+        mistColor: 0x4a5361
       },
 
       // ---- 空气中的雾气（漂流的雾团）----

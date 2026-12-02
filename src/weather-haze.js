@@ -90,8 +90,16 @@ void main() {
   f = f * f * ( 3.0 - 2.0 * f );
 
   // 被雾吃掉：否则几十米外的雾团会挂在灰蒙蒙的背景上变成一个个亮斑
-  vec3 rgb = mix( uColor, uFogColor, smoothstep( uFogNear, uFogFar, vDepth ) );
-  gl_FragColor = vec4( rgb, f * vAlpha * uOpacity );
+  float fogK = smoothstep( uFogNear, uFogFar, vDepth );
+
+  // ⚠️ 关键：只把颜色混成雾色是不够的。
+  //   这个材质是 AdditiveBlending（加色混合），哪怕颜色等于雾色，
+  //   只要 alpha 还在，就会在雾上**再叠一层亮度** —— 远处建筑周围那圈发白的"轮廓"
+  //   就是这么来的（雾团密集在楼边，叠加后形成一圈亮边）。
+  //   所以远处不仅要混色，还要把 alpha 掉到 0。
+  if ( fogK >= 0.995 ) discard;
+  vec3 rgb = mix( uColor, uFogColor, fogK );
+  gl_FragColor = vec4( rgb, f * vAlpha * uOpacity * ( 1.0 - fogK ) );
 }
 `;
 
@@ -208,6 +216,9 @@ export function applyHazeFog(scene, night) {
     scene.fog.near = s.fogNear;
     scene.fog.far = s.fogFar;
     scene.fog.color.setHex(s.fogColor);
+    // [调试] showFogDebug(scene.fog, night);  —— 雾霾参数角标已关，需要时取消注释
+  } else {
+    console.warn('[雾霾诊断] scene.fog 为空，雾霾无法生效');
   }
 
   // ② 天空。必须跟着雾色走 —— 否则远处被雾染成灰、天上还是蓝的，一眼穿帮
@@ -317,4 +328,20 @@ export function getHazeInfo() {
     sky: s.skyColor == null ? s.fogColor : s.skyColor,
     viewportH: mistMat ? mistMat.uniforms.uViewportH.value : null
   };
+}
+
+/** [临时] 把雾的实际参数写到左下角，方便验证是否真的生效 */
+function showFogDebug(fog, night) {
+  const el = document.getElementById('fogDebug');
+  if (!el) return;
+  el.style.display = 'block';
+  el.textContent =
+    '雾霾参数（实时）\n' +
+    'near = ' + fog.near + '\n' +
+    'far  = ' + fog.far + '\n' +
+    '色   = #' + fog.color.getHexString() + '\n' +
+    '时段 = ' + (night ? '夜晚' : '白天');
+  // 10 秒后自动收起，避免一直挡着
+  clearTimeout(showFogDebug._t);
+  showFogDebug._t = setTimeout(() => { el.style.display = 'none'; }, 10000);
 }

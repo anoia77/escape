@@ -273,6 +273,9 @@ const FRAG = /* glsl */ `
     float dist = length(cameraPosition - vPosW);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
     color = mix(color, uFogColor, fogFactor);
+    // 硬钳制：超过 far 直接锁成雾色，杜绝 smoothstep 的浮点残留
+    //   （远处明明该"全糊"，却还能看出一点点轮廓，就是这零点几的残差造成的）
+    if (dist > uFogFar) color = uFogColor;
 
     // ---------- 10. 曝光 + 输出 ----------
     color *= uExposure;

@@ -5,12 +5,15 @@ import * as THREE from 'three';
 import { CONFIG, applyDifficulty, getDifficulty } from './config.js';
 import { consumeExtSkillKey, consumeExtSkillCycle, consumeMelonShoot, input, initInput, consumePauseToggle, consumeSkill, consumeCoordToggle, consumeLineToggle, consumeHelpToggle } from './input.js';
 import { setUIMode, renderHUD, renderMelonHUD, resetMelonHUD, renderStamina, renderWeatherHUD, resetWeatherHUD, getPickedWeather, initUI, showBootError, setBootProgress, setTipVisible, getPickedDifficulty, renderDifficultyHUD, resetDifficultyHUD, renderBuffBar, resetBuffBar, renderExtBar, resetExtBar,
-  renderEnemySpeed
+  renderEnemySpeed,
+  showBuffIntro, toggleBuffDetail
 } from './ui.js';
 import { initWorld, onResize, scene, renderer, updateSun, clampToMap, dirLight, ambientLight } from './world.js';
 import { createStyleMaterial, syncStyleUniforms } from './materials/style-mat.js';
 import { convertMapMaterials } from './materials/convert.js';
 import { initPostFX, resizePostFX, renderPostFX, updatePostFX } from './postfx.js';
+import { rollEnemyBuff, updateEnemyBuff, resetEnemyBuff } from './enemy-buff.js';
+import { initSky, updateSky } from './sky.js';
 
 // ===================== 调试：角色俯视小窗 =====================
 // 从角色正上方 2.5 米往下看，渲染到屏幕右上角的小视口。
@@ -73,6 +76,8 @@ const state = {
   melonPop: 0,                      // 自增信号：每次吃到蜜瓜 +1，用来触发图标的 "+1" 动画
   itemTimer: 0,
   enemySlow: 1,                     // 月城柳的减速倍率（撞碎障碍物会短暂下降），HUD 显示用
+  arcSlowMul: 1,                    // 玩家被电弧命中后的减速倍率（0.8 → 1 线性恢复）
+  arcSlowTimer: 0,                  // 电弧减速剩余时间
   playerStun: 0,                    // 星见雅被落雷劈中后的减速剩余时间，HUD 显示用
   cooldownNotice: 0,                // 侧雷命中提示的剩余显示时间
   cooldownNoticeText: '',           // 提示内容（"冷却 +4.0s" / "冷却已满"）
@@ -110,19 +115,26 @@ function getCurrentSpeed() {
   //   没有增益时恒为 1，不影响原有手感。
   const gainMul = getGainSpeedMul();
 
+  // 被电弧命中：减速 20%，1 秒内线性恢复（和冰雹同级，乘在最后）
+  const arcMul = state.arcSlowTimer > 0 ? state.arcSlowMul : 1;
+
   // 被落雷劈中：速度被压到 lightning.hitSpeed（默认 2 米/秒），持续 hitSlowSec 秒。
   // 用 Math.min 是保证只会让人变慢 —— 万一基础速度本来就比 hitSpeed 还低，不会反而加速。
   // 注意这个减速**会盖过蜜瓜加速**：被劈中时蜜瓜的 2 倍速也救不了你。
   if (player && player.userData.stunTimer > 0) {
-    return Math.min(P.baseSpeed, CONFIG.lightning.hitSpeed) * hailMul * gainMul;
+    return Math.min(P.baseSpeed, CONFIG.lightning.hitSpeed) * hailMul * gainMul * arcMul;
   }
 
-  if (state.boostTimer <= 0) return P.baseSpeed * hailMul * gainMul;
+  if (state.boostTimer <= 0) return P.baseSpeed * hailMul * gainMul * arcMul;
 
   const remain = state.boostTimer / P.boostDurationSec;
   const mult = 1 + (P.boostMultiplier - 1) * Math.pow(remain, P.boostDecay);
-  return P.baseSpeed * mult * hailMul * gainMul;
+  return P.baseSpeed * mult * hailMul * gainMul * arcMul;
 }
+
+// 天空云的漂移需要连续时间（重开一局不重置，否则云会跳一下）
+let skyTime = 0;
+const _skySun = new THREE.Vector3();
 
 // ===================== 状态切换 =====================
 function setMode(next, result = null) {
@@ -171,6 +183,9 @@ function resetGame(usePick = false) {
   //   applyDifficulty() 是直接改 CONFIG（敌速 / 落雷间隔 / 蜜瓜刷新），
   //   改完再让 refreshItems / resetLightning 去读，读到的才是本局难度对应的值。
   applyDifficulty(getPickedDifficulty());
+  // ⚠️ 敌人增益必须在 applyDifficulty **之后**抽 —— 这个函数只改 CONFIG.difficulty.current，
+  //    放在前面的话读到的还是上一局的难度（困难→普通时会误发增益）。
+  rollEnemyBuff(enemy);
 
   applyRandomWeather(usePick ? getPickedWeather() : null);   // 开始界面选的 or 随机
   refreshItems(scene);
@@ -195,6 +210,9 @@ function resetGame(usePick = false) {
   resetDifficultyHUD();
   state.currentSpeed = CONFIG.player.baseSpeed;
   state.enemySlow = 1;
+  state.arcSlowMul = 1;
+  state.arcSlowTimer = 0;
+  resetEnemyBuff();
   state.playerStun = 0;
   state.cooldownNotice = 0;
   state.cooldownNoticeText = '';
@@ -216,6 +234,21 @@ function resetGame(usePick = false) {
   renderStamina();          // [新] 右下角体力条
   renderWeatherHUD(getWeather());
   renderDifficultyHUD(getDifficulty());
+}
+
+/**
+ * 进入游戏。
+ * 困难模式会先弹「敌人增益说明」，玩家点确认后才真正开始。
+ */
+function beginGame() {
+  resetGame(true);
+  const buff = enemy?.userData?.buffId;
+  if (buff) {
+    showBuffIntro(buff);
+    setMode('buffIntro');       // 世界冻结，只显示说明面板
+  } else {
+    setMode('playing');
+  }
 }
 
 /** 回到开始界面。暂停面板的「重来」走这里 */
@@ -488,6 +521,14 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   if (castSkill) tryCastSkill(player);
 
   // ---- 玩家：普通移动（冲刺期间由 skill.js 接管，这里会自动跳过）----
+  // 电弧减速：1 秒内线性恢复到正常速度
+  if (state.arcSlowTimer > 0) {
+    state.arcSlowTimer = Math.max(0, state.arcSlowTimer - dt);
+    const A = CONFIG.enemyBuff.arc;
+    state.arcSlowMul = Math.min(1, state.arcSlowMul + (A.slowAmount / A.slowDurationSec) * dt);
+    if (state.arcSlowTimer === 0) state.arcSlowMul = 1;
+  }
+
   const speed = getCurrentSpeed();
   state.currentSpeed = speed;
   // [新] 先推进骨骼动画（写基础姿态），updatePlayer 里的头部俯仰再叠加
@@ -570,7 +611,14 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   // ---- 敌人 ----
   // 时停球没扫到敌人时，敌人照常行动（球外的世界不受影响）
   const enemyFrozen = frozen && isFrozenAt(enemy.position.x, enemy.position.z);
-  if (!enemyFrozen) updateEnemy(dt, enemy, player.position, { onCaught });
+  if (!enemyFrozen) {
+    updateEnemy(dt, enemy, player.position, { onCaught });
+    // [新] 困难模式「电弧」：自动释放，冷却 20s
+    updateEnemyBuff(dt, enemy, player, scene, (mul, sec) => {
+      state.arcSlowMul = mul;
+      state.arcSlowTimer = sec;
+    });
+  }
   if (state.mode !== 'playing') return;   // 上面可能已经切成 gameover 了
 
   // 注：这里原来有一句 resolvePlayerEnemyOverlap(...)，已在代码体检中确认是死代码并删除，
@@ -720,6 +768,23 @@ function animate() {
   updateSun(player.position);
   // [阶段 0] 把太阳方向和雾同步给自研材质（天气会改这两样，必须每帧刷）
   syncStyleUniforms(scene, dirLight, ambientLight);
+
+  // [暂停] 自制天空已关闭（initSky 未调用），这段暂时不执行
+  if (false) {
+    const W = CONFIG.weather;
+    const isHaze = W.current === 'haze';
+    const isRainish = W.current === 'rain' || W.current === 'snow' || W.current === 'hail';
+    skyTime += dt;
+    if (scene.fog) {
+      _skySun.subVectors(dirLight.position, dirLight.target.position).normalize();
+      updateSky(cameraFPV, {
+        dt,
+        night: W.isNight ? 1 : 0,
+        sunDir: _skySun,
+        cloudCover: isHaze ? 0.9 : (isRainish ? 0.88 : (W.isNight ? 0.25 : 0.4))
+      });
+    }
+  }
   renderHUD(state, getSkillHUD(player));
   renderMelonHUD(state.melonCount, state.melonPop);
   renderStamina();          // [新] 右下角体力条
@@ -729,7 +794,10 @@ function animate() {
   //   ⚠️ 必须每帧调用 —— 之前错插到 resetGame 里，只有重置时才刷一次。
   if (enemy) {
     const sm = enemy.userData.slowMultiplier ?? 1;
-    renderEnemySpeed(CONFIG.enemy.speed * sm, sm < 0.999);
+    const bm = enemy.userData.buffSpeedMul ?? 1;   // 困难模式「加速」增益
+    // 注意：catchUpMult（落后补偿）是动态的，不纳入显示 —— 它反映的是"追击压力"，
+    //   写进 HUD 会让数字一直跳，看不出真实移速。
+    renderEnemySpeed(CONFIG.enemy.speed * sm * bm, sm < 0.999);
   }
 
   // ---- 主视图 ----
@@ -883,6 +951,8 @@ async function initGame() {
     // ⚠️ 先算一次正确位置再绑定（worldToLocal 需要相机已在世界坐标上）
     updateCamera({ player, yaw: input.yaw, pitch: input.pitch, headBound: false });
     bindCameraToHead(cameraFPV);
+    // [暂停] 自制天空暂时关闭，以后再做。要恢复就取消下面这行注释。
+    // initSky(scene);
 
     enemy = await createEnemy();
     if (CONFIG.map3d.characterStyleMaterial !== false) {
@@ -896,13 +966,15 @@ async function initGame() {
     initLightning(scene);
     initWeather(scene);        // [新] 天气系统（只准备，不生效；开局时 applyRandomWeather 才开）
 
-    // [阶段 0] 自研材质对比立方体（验证用，删掉这一行即消失）
-    addStyleTestCube(scene, player);
+    // [阶段 0] 自研材质对比立方体：已按要求移除（函数保留在文件里，需要时再调用）
+    // addStyleTestCube(scene, player);
 
     initUI({
-      start: () => { resetGame(true); setMode('playing'); },    // 开始：用开始界面选的天气
+      start: () => beginGame(),                              // 开始：困难模式会先看增益说明
       resume: () => setMode('playing'),
-      restart: () => { resetGame(true); setMode('playing'); },   // 重来：保持开局选的地图（用户要求 B）
+      buffDetail: () => toggleBuffDetail(),
+      buffConfirm: () => setMode('playing'),
+      restart: () => beginGame(),                            // 重来：保持开局选的地图（用户要求 B）
       toMenu: () => returnToMenu(),          // 暂停面板的「重来」：回开始界面
       reload: () => window.location.reload()
     });

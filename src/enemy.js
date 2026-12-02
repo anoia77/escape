@@ -99,6 +99,9 @@ export function applySpeedPenalty(enemy, count = 1) {
   const O = CONFIG.obstacle;
   const ud = enemy.userData;
 
+  // 困难模式的「无畏」增益：完全免疫障碍物减速
+  if (ud.buffImmuneSlow) return;
+
   // 至少减速 speedPenaltyPerBreak；已经更慢的话维持原样，不叠加
   ud.slowMultiplier = Math.min(ud.slowMultiplier, 1 - O.speedPenaltyPerBreak);
   ud.slowAmount = 1 - ud.slowMultiplier;     // 本次要恢复的总量
@@ -171,7 +174,9 @@ export function updateEnemy(dt, enemy, playerPosition, hooks = {}) {
   // 落后补偿：敌人离"角色走过的路线"超过 catchUp.distance 并持续 catchUp.delaySec 后加速，
   // 回到阈值内自动解除。状态由 enemy-path.js 维护，这里只取倍率。
   const catchUpMult = getEnemyCatchUpMultiplier();
-  const step = CONFIG.enemy.speed * ud.slowMultiplier * catchUpMult * dt;
+  // 困难模式的「迅捷」增益：额外 ×1.05（没有增益时 buffSpeedMul = 1）
+  const buffMul = ud.buffSpeedMul ?? 1;
+  const step = CONFIG.enemy.speed * ud.slowMultiplier * catchUpMult * buffMul * dt;
   if (dist > CONFIG.collision.minSeparation && dir.lengthSq() > 1e-9) {
     const moveClamped = Math.min(step, dist - CONFIG.collision.minSeparation);
     enemy.position.addScaledVector(dir, moveClamped);

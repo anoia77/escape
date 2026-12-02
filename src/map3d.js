@@ -152,7 +152,15 @@ export async function loadMap3D(scene, onProgress) {
     const size = new THREE.Vector3();
     box.getSize(size);
     const span = Math.max(size.x, size.y, size.z);
-    (span > M.skySpanThreshold ? sky : street).push({ mesh: o, span, box });
+
+    // ⚠️ 只看跨度会误判：模型里叫 sky / sky02 / yamafar 的三个真的是天空，
+    //   但几栋建筑（Card_01/02）跨度也有 410~423 米，会被一起隐藏掉。
+    //   所以先按**名字**判断，名字不像天空的再退回跨度规则。
+    const n = (o.name || '') + '|' + ((o.parent && o.parent.name) || '');
+    const isSkyByName = /(^|[\s|_])(sky|sky02|yamafar)([\s|_]|$)/i.test(n);
+
+    const treatAsSky = M.hideSkyMeshes && (isSkyByName || span > M.skySpanThreshold);
+    (treatAsSky ? sky : street).push({ mesh: o, span, box });
   });
 
   sky.forEach((s) => { s.mesh.visible = M.hideSkyMeshes; });

@@ -487,6 +487,21 @@
     .panel button.ghost { background: #eef0f3; color: #374151; }
     .panel button.ghost:hover { background: #e0e4e9; }
 
+    /* ---- 困难模式：开局敌人增益说明 ---- */
+    body[data-mode="buffIntro"] #overlay { display: flex; }
+    body[data-mode="buffIntro"] #panelBuffIntro { display: block; }
+    #panelBuffIntro .buff-name {
+      font-size: 22px; font-weight: 600; color: #2563eb;
+      margin: 6px 0 18px;
+    }
+    #panelBuffIntro p {
+      text-align: left;
+      background: #f8fafc; border: 1px solid #e5e7eb;
+      border-radius: 10px; padding: 14px 16px;
+      margin: 12px 0 4px;
+      font-size: 13.5px; line-height: 1.8; color: #374151;
+    }
+
     /* ---- 开始界面（body[data-mode="menu"]）：铺一张底图 ---- */
     /* 只在 menu 状态生效 —— 暂停 / 结算 / 报错面板仍走原来的纯色遮罩。
        两层叠加：上面一层半透明压暗（保证面板文字读得清），下面才是图。 */
@@ -959,9 +974,9 @@
        （data-mode 由 setUIMode 维护，和 buffBar/staminaHUD 用同一套机制） */
     body:not([data-mode="playing"]) #enemySpeed { display: none; }
 
-    /* [关闭] 右上角俯视检查框：debugTopView 已关，但它的边框 DOM 还在，
-       这里把整个元素隐藏掉。想恢复就把这条删掉。 */
+    /* [关闭] 俯视检查框：debugTopView 已关，DOM 还在，整体隐藏 */
     #topViewFrame { display: none !important; }
+
   </style>
 </head>
 <body data-mode="boot">
@@ -1055,6 +1070,11 @@
     <div class="gp-hint" id="gainHint"></div>
   </div>
 
+  <!-- [临时] 雾霾参数角标：不用开控制台就能看到雾的实际值 -->
+  <div id="fogDebug" style="display:none;position:fixed;left:12px;bottom:12px;z-index:9999;
+       font:12px/1.6 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.72);
+       padding:8px 12px;border-radius:8px;pointer-events:none;white-space:pre;"></div>
+
   <div id="overlay">
     <div class="panel" id="panelMenu">
       <h1>蜜瓜大逃亡</h1>
@@ -1122,6 +1142,15 @@
         </div>
       </div>
       <button data-action="start">开始</button>
+    </div>
+
+    <!-- 困难模式：开局先说明敌人拿到了什么增益 -->
+    <div class="panel" id="panelBuffIntro">
+      <h1>本局敌人增益</h1>
+      <div class="buff-name" id="buffIntroName"></div>
+      <button type="button" class="ghost" data-action="buffDetail">说明</button>
+      <p id="buffIntroDesc" hidden></p>
+      <button type="button" data-action="buffConfirm">确认并开始</button>
     </div>
 
     <div class="panel" id="panelPause">

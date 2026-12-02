@@ -795,3 +795,46 @@ export function renderEnemySpeed(speed, slowed) {
     if (el) el.classList.toggle('slowed', slowed);
   }
 }
+
+// ===================== 困难模式：敌人增益说明 =====================
+const BUFF_TEXT = {
+  speed: {
+    name: '加速',
+    desc: '敌人的移动速度提升 10%。\n\n追击时会更难甩掉 —— 拉开的距离会被慢慢吃掉。'
+  },
+  immune: {
+    name: '免疫',
+    desc: '敌人撞碎障碍物时不再减速。\n\n原本撞碎障碍能拖慢它 10%，这个增益把这条反制手段去掉了。'
+  },
+  arc: {
+    name: '额外技能 · 电弧',
+    desc: '敌人会朝你的方向发射一道贴地电弧。\n\n' +
+          '· 最远 60 米，速度 14 米/秒\n' +
+          '· 发射前地面会先出现一条预警\n' +
+          '· 命中后减速 20%，2 秒内逐渐恢复\n' +
+          '· 冷却 20 秒'
+  }
+};
+
+/** 填内容并复位「说明」的展开状态 */
+export function showBuffIntro(buffId) {
+  const t = BUFF_TEXT[buffId] || { name: String(buffId), desc: '' };
+  setText('buffIntroName', t.name);
+
+  const desc = document.getElementById('buffIntroDesc');
+  if (desc) {
+    desc.textContent = t.desc;
+    desc.hidden = true;
+  }
+  const btn = document.querySelector('#panelBuffIntro [data-action="buffDetail"]');
+  if (btn) btn.textContent = '说明';
+}
+
+/** 「说明」按钮：展开 / 收起 */
+export function toggleBuffDetail() {
+  const desc = document.getElementById('buffIntroDesc');
+  const btn = document.querySelector('#panelBuffIntro [data-action="buffDetail"]');
+  if (!desc) return;
+  desc.hidden = !desc.hidden;
+  if (btn) btn.textContent = desc.hidden ? '说明' : '收起';
+}
