@@ -5,6 +5,7 @@
 // JS 只切换这个属性，不去逐个 show/hide 元素 —— 这样状态只有一份，不会有"面板和逻辑对不上"的问题。
 
 import { CONFIG } from './config.js';
+import { UPGRADES, upgradeCost } from './save.js';
 import { hasPending } from './gain.js';
 import { gainIconHTML } from './gain-ui.js';
 import { getExtSkills, getExtSkillsRev, getExtSkillSelected } from './extskill.js';
@@ -318,6 +319,14 @@ export function initUI(handlers) {
   _handlers = handlers;   // renderSlots 里绑改名输入框要用
 
   overlay.addEventListener('click', (e) => {
+    // [新] 升级界面的购买按钮
+    const buy = e.target.closest('[data-buy]');
+    if (buy) {
+      buy.blur();
+      if (handlers.buyUpgrade) handlers.buyUpgrade(buy.dataset.buy);
+      return;
+    }
+
     // [新] 存档卡片内部的操作按钮：删除 / 改名（要先于卡片选中处理）
     const act = e.target.closest('[data-del], [data-ren]');
     if (act) {
@@ -1002,4 +1011,49 @@ function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[c]);
+}
+
+// ===================== 升级界面渲染 =====================
+/**
+ * @param {object} save 当前存档（loadSlot 的返回值）
+ */
+export function renderUpgrade(save) {
+  if (!save) return;
+
+  const lv = document.getElementById('upLevel');
+  const pt = document.getElementById('upPoints');
+  if (lv) lv.textContent = `Lv.${save.level}`;
+  if (pt) pt.textContent = String(save.points);
+
+  const list = document.getElementById('upList');
+  if (!list) return;
+  list.innerHTML = '';
+
+  const cost = upgradeCost(save.level);
+  const canBuy = save.points >= cost;
+
+  for (const u of UPGRADES) {
+    const owned = (save.perks && save.perks[u.id]) || 0;
+    const maxed = owned >= u.maxLevel;
+    const total = owned * u.gainPerLevel;
+    const totalStr = u.id === 'speed' ? total.toFixed(1) : String(total);
+    const buyable = canBuy && !maxed;
+
+    const el = document.createElement('div');
+    el.className = 'up-item';
+    // 介绍横向排布：名称、增益、已升级次数全在一行（空间不够自动换行）
+    el.innerHTML = `
+      <div class="up-info">
+        <span class="up-name">${u.name}</span>
+        <span class="up-desc-inline">${u.desc}</span>
+        <span class="up-sep">·</span>
+        <span class="up-owned">已升级 ${owned}/${u.maxLevel} 次（累计 +${totalStr}）</span>
+      </div>
+      <div class="up-actions">
+        <button type="button" class="up-buy${buyable ? '' : ' is-poor'}${maxed ? ' is-max' : ''}"
+                data-buy="${u.id}"${maxed ? ' disabled' : ''}>${maxed ? '已满级' : '升级'}</button>
+        <div class="up-cost${buyable ? '' : ' is-poor'}">${maxed ? '—' : cost}</div>
+      </div>`;
+    list.appendChild(el);
+  }
 }

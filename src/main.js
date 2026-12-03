@@ -6,7 +6,7 @@ import { CONFIG, applyDifficulty, getDifficulty } from './config.js';
 import { consumeExtSkillKey, consumeExtSkillCycle, consumeMelonShoot, input, initInput, consumePauseToggle, consumeSkill, consumeCoordToggle, consumeLineToggle, consumeHelpToggle } from './input.js';
 import { setUIMode, renderHUD, renderMelonHUD, resetMelonHUD, renderStamina, renderWeatherHUD, resetWeatherHUD, getPickedWeather, initUI, showBootError, setBootProgress, setTipVisible, getPickedDifficulty, renderDifficultyHUD, resetDifficultyHUD, renderBuffBar, resetBuffBar, renderExtBar, resetExtBar,
   renderEnemySpeed,
-  showBuffIntro, toggleBuffDetail, renderSlots, showConfirm, showNotice
+  showBuffIntro, toggleBuffDetail, renderSlots, showConfirm, showNotice, renderUpgrade
 } from './ui.js';
 import { initWorld, onResize, scene, renderer, updateSun, clampToMap, dirLight, ambientLight } from './world.js';
 import { createStyleMaterial, syncStyleUniforms } from './materials/style-mat.js';
@@ -16,7 +16,8 @@ import { rollEnemyBuff, updateEnemyBuff, resetEnemyBuff } from './enemy-buff.js'
 import { initSky, updateSky } from './sky.js';
 import {
   listSlots, createSlot, loadSlot, getActiveSlot, setActiveSlot,
-  recordGame, getActiveSave, renameSlot as renameSlotData, deleteSlot as deleteSlotData, clearActiveSlot
+  recordGame, getActiveSave, renameSlot as renameSlotData, deleteSlot as deleteSlotData, clearActiveSlot,
+  upgrade as buyUpgradeData
 } from './save.js';
 
 // ===================== 调试：角色俯视小窗 =====================
@@ -73,6 +74,7 @@ const state = {
   mode: 'menu',
   result: null,                     // 'win' | 'lose'，仅 gameover 时有效
   lastRecord: null,                 // 上一局的存档记录结果（新纪录标记等）
+  runRecorded: false,               // 这一局是否已经写进存档（防重复记录）
   loseReason: null,                 // 'caught' | 'lightning'，决定结算界面显示什么
   survivedSec: 0,
   currentSpeed: CONFIG.player.baseSpeed,
@@ -136,6 +138,11 @@ function getCurrentSpeed() {
   const mult = 1 + (P.boostMultiplier - 1) * Math.pow(remain, P.boostDecay);
   return P.baseSpeed * mult * hailMul * gainMul * arcMul;
 }
+
+/** 移速 / 体力的基准值 —— 启动时读一次。之后再改 CONFIG 都基于它重算，
+ *  否则每局叠加一次，玩到后面会越叠越高。 */
+const BASE_SPEED = CONFIG.player.baseSpeed;
+const BASE_STAMINA = CONFIG.player.staminaMax;
 
 /** 正在改名的槽位号（null = 没有） */
 let renamingSlot = null;
@@ -204,6 +211,7 @@ function resetGame(usePick = false) {
   resetLightning();             // 清掉落雷的预警圈 / 闪电，倒计时归零
 
   state.survivedSec = 0;
+  state.runRecorded = false;      // 新一局：允许重新记录
   resetGains();   // [新] 三选一增益清零（新一局从零开始）
   resetBuffBar();
   resetExtSkills();   // [新] 额外技能清空
@@ -252,8 +260,10 @@ function resetGame(usePick = false) {
  * 没有存档（理论上不会发生，因为进游戏必须先选存档）就静默跳过。
  */
 function recordRun() {
+  if (state.runRecorded) return;          // 同一局只记一次
   const slot = getActiveSlot();
   if (!slot) return;
+  state.runRecorded = true;
   const r = recordGame(slot, {
     time: state.survivedSec,
     melon: state.melonCount,
@@ -272,6 +282,23 @@ function recordRun() {
  * 进入游戏。
  * 困难模式会先弹「敌人增益说明」，玩家点确认后才真正开始。
  */
+/**
+ * 把当前存档的永久增益写进运行时配置。
+ * 每次开局前调用一次 —— 基于 BASE 值重算，不做累加。
+ */
+function applyPerksToConfig() {
+  const sv = getActiveSave();
+  const speedUps = (sv && sv.perks && sv.perks.speed) || 0;
+  const stamUps = (sv && sv.perks && sv.perks.stamina) || 0;
+
+  CONFIG.player.baseSpeed = BASE_SPEED + 0.1 * speedUps;
+  CONFIG.player.staminaMax = BASE_STAMINA + 1 * stamUps;
+
+  if (speedUps || stamUps) {
+    console.log(`[增益] 移速 ${CONFIG.player.baseSpeed.toFixed(2)} m/s · 体力上限 ${CONFIG.player.staminaMax}`);
+  }
+}
+
 function beginGame() {
   // 没有选存档就开局：说明流程被绕过（存档被删了、或者直接调 beginGame）
   //   → 退回标题页并明确提示，而不是静默什么都不发生
@@ -280,6 +307,7 @@ function beginGame() {
     showNotice('还没有选择存档', '请先新建或读取一个存档');
     return;
   }
+  applyPerksToConfig();
   resetGame(true);
   const buff = enemy?.userData?.buffId;
   if (buff) {
@@ -1069,14 +1097,40 @@ async function initGame() {
         renamingSlot = null;
         renderSlots(listSlots());
       },
+      // ---- 升级 ----
+      openUpgrade: () => {
+        const sv = getActiveSave();
+        if (!sv) {
+          showNotice('还没有选择存档', '请先新建或读取一个存档');
+          return;
+        }
+        renderUpgrade(sv);
+        setMode('upgrade');
+      },
+      buyUpgrade: (perkId) => {
+        const id = getActiveSlot();
+        if (!id) return;
+        const r = buyUpgradeData(id, perkId);
+        if (!r.ok) {
+          if (r.reason === 'no-points') {
+            showNotice('积分不足', `本次升级需要 ${r.cost} 积分，当前只有 ${r.points}`);
+          } else if (r.reason === 'maxed') {
+            showNotice('已满级', `这一项最多升级 ${r.maxLevel} 次`);
+          }
+          return;
+        }
+        renderUpgrade(getActiveSave());   // 刷新等级 / 积分 / 已升级次数
+      },
+      backToMenu: () => setMode('menu'),
+
       // 从地图页或存档页回标题页。当前槽位保留 —— 玩家可能只是想换个存档看看。
       backToTitle: () => setMode('title'),
       start: () => beginGame(),                              // 开始：困难模式会先看增益说明
       resume: () => setMode('playing'),
       buffDetail: () => toggleBuffDetail(),
       buffConfirm: () => setMode('playing'),
-      restart: () => beginGame(),                            // 重来：保持开局选的地图（用户要求 B）
-      toMenu: () => returnToMenu(),          // 暂停面板的「重来」：回开始界面
+      restart: () => beginGame(),                            // 重来：不记分（只有正常结束才算）
+      toMenu: () => returnToMenu(),          // 暂停回开始界面：不记分
       reload: () => window.location.reload()
     });
 

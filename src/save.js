@@ -23,9 +23,9 @@ function blankSlot(id) {
     name: `存档${id}`,
     createdAt: now,
     updatedAt: now,
-    points: 0,            // 积分（存活时间换算，规则稍后接）
-    level: 1,             // 等级（消耗积分提升）
-    perks: {},            // 永久增益：{ [perkId]: 等级 }，稍后做
+    points: 0,            // 当前**剩余**积分（可消耗）
+    level: 0,             // 角色等级 = 总升级次数，初始 0
+    perks: { speed: 0, stamina: 0 },   // 永久增益已升级次数
     stats: {
       games: 0,
       totalTime: 0,
@@ -86,7 +86,7 @@ export function listSlots() {
   for (let i = 1; i <= SLOT_COUNT; i++) {
     const d = readRaw(i);
     if (!d) {
-      out.push({ id: i, empty: true, name: '', points: 0, level: 1, games: 0, bestTime: 0, updatedAt: 0 });
+      out.push({ id: i, empty: true, name: '', points: 0, level: 0, games: 0, bestTime: 0, updatedAt: 0 });
     } else {
       out.push({
         id: i,
@@ -203,12 +203,55 @@ export function recordGame(id, r) {
     if (r.time > prev) s.byDifficulty[r.difficulty] = r.time;
   }
 
-  // 积分：暂时按"每存活 1 秒 1 分"折算，规则以后改
-  const gainedPoints = Math.max(0, Math.floor(r.time));
+  // 积分：按难度决定"多少秒 1 积分"
+  //   简单 12s / 普通 9s / 困难 6s
+  const SEC_PER_POINT = { easy: 12, normal: 9, hard: 6 };
+  const secPer = SEC_PER_POINT[r.difficulty] ?? 9;
+  const gainedPoints = Math.max(0, Math.floor(r.time / secPer));
   d.points += gainedPoints;
 
   saveSlot(id, d);
   return { isBestTime, isBestMelon, gainedPoints };
+}
+
+// ===================== 升级 =====================
+
+/** 每次升级消耗 = 15 × (当前等级 + 1)；两个选项共用同一价格 */
+export const UPGRADE_BASE_COST = 15;
+export function upgradeCost(level) {
+  return UPGRADE_BASE_COST * (level + 1);
+}
+
+/** 升级项定义（id → 显示信息、每次的增益） */
+export const UPGRADES = [
+  { id: 'speed',   name: '移动速度', desc: '+0.1 m/s', gainPerLevel: 0.1, maxLevel: 10 },
+  { id: 'stamina', name: '体力',     desc: '+1 点',    gainPerLevel: 1,   maxLevel: 10 }
+];
+
+/**
+ * 花积分升一级。
+ * @returns {{ ok:boolean, reason?:string, points?:number, level?:number }}
+ */
+export function upgrade(id, perkId) {
+  const d = loadSlot(id);
+  if (!d) return { ok: false, reason: 'no-save' };
+
+  const def = UPGRADES.find((u) => u.id === perkId);
+  const owned = (d.perks && d.perks[perkId]) || 0;
+  if (def && owned >= def.maxLevel) {
+    return { ok: false, reason: 'maxed', maxLevel: def.maxLevel };
+  }
+
+  const cost = upgradeCost(d.level);
+  if (d.points < cost) return { ok: false, reason: 'no-points', cost, points: d.points };
+
+  d.points -= cost;
+  d.level += 1;
+  if (d.perks[perkId] == null) d.perks[perkId] = 0;
+  d.perks[perkId] += 1;
+
+  saveSlot(id, d);
+  return { ok: true, cost, points: d.points, level: d.level };
 }
 
 /** 重命名存档（长度由调用方限制） */

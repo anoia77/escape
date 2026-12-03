@@ -502,6 +502,76 @@
       font-size: 13.5px; line-height: 1.8; color: #374151;
     }
 
+    /* ---- 升级界面 ---- */
+    body[data-mode="upgrade"] #panelUpgrade {
+      background: transparent; color: #fff; box-shadow: none;
+      /* 固定宽度：按钮缩小后卡片不能跟着缩 */
+      width: 460px; min-width: 460px; box-sizing: border-box;
+    }
+    .up-head {
+      display: flex; justify-content: space-between; align-items: baseline;
+      margin-bottom: 16px; padding: 0 2px;
+    }
+    .up-lv { font-size: 15px; color: rgba(255,255,255,.85); }
+    .up-lv b { font-size: 20px; color: #fff; margin-left: 6px; }
+    .up-points { font-size: 12px; color: rgba(255,255,255,.6); }
+    .up-points b { color: #ffe08a; font-size: 15px; margin-left: 4px; }
+
+    .up-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+
+    /* 每个升级项：文字一行在上，按钮一行在下（按钮不被文字挤） */
+    .up-item {
+      display: flex; flex-direction: column; gap: 9px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.18);
+    }
+    /* 介绍横向排布：名称 / 增益 / 已升级次数 全在一行 */
+    .up-info {
+      display: flex; flex-wrap: nowrap; align-items: baseline;
+      gap: 6px; text-align: left; min-width: 0;
+    }
+    .up-actions {
+      display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    }
+    .up-name { font-size: 14px; font-weight: 600; color: #fff; white-space: nowrap; }
+    .up-desc-inline { font-size: 12px; font-weight: 400; color: #9ecbff; white-space: nowrap; }
+    .up-sep { font-size: 11px; color: rgba(255,255,255,.3); }
+    .up-owned { font-size: 11px; color: rgba(255,255,255,.55); white-space: nowrap; }
+
+    /* ⚠️ 必须覆盖 .panel button 的 width:100% / display:block / margin-top ——
+       否则按钮会撑满整行，把右侧的消耗数字挤出卡片外。 */
+    /* ⚠️ 必须带 #panelUpgrade 前缀：
+       .panel button 的特异性是 (0,1,1)，单写 .up-buy 只有 (0,1,0)，
+       会被它的 width:100% / padding:12px 0 / font-size:16px 全覆盖 —— 改了也看不出变化。 */
+    #panelUpgrade .up-buy {
+      flex: 0 0 auto;
+      display: inline-block;
+      width: auto;
+      margin: 0;
+      font-family: inherit; font-size: 11px; line-height: 1;
+      padding: 5px 6px; border-radius: 6px; border: 0;
+      background: #2563eb; color: #fff; cursor: pointer;
+      transition: background .12s;
+    }
+    #panelUpgrade .up-buy:hover { background: #1d4ed8; }
+    /* 积分不足：按钮不禁用（否则点不到就看不到提示），只调暗 */
+    #panelUpgrade .up-buy.is-poor { background: rgba(255,255,255,.14); color: rgba(255,255,255,.42); }
+    #panelUpgrade .up-buy.is-poor:hover { background: rgba(255,255,255,.22); }
+    /* 已满级：真正禁用 */
+    #panelUpgrade .up-buy.is-max,
+    #panelUpgrade .up-buy.is-max:hover {
+      background: rgba(255,255,255,.08);
+      color: rgba(255,255,255,.3);
+      cursor: not-allowed;
+    }
+    .up-cost {
+      flex: 0 0 auto; min-width: 34px; text-align: right;
+      font-size: 13px; color: #ffe08a;
+    }
+    .up-cost.is-poor { color: #ff9a9a; }
+
     /* ---- 通用确认弹窗（存档删除等）---- */
     #confirmMask {
       position: fixed; inset: 0; z-index: 4000;
@@ -539,7 +609,8 @@
        两层叠加：上面一层半透明压暗（保证面板文字读得清），下面才是图。 */
     body[data-mode="menu"] #overlay,
     body[data-mode="title"] #overlay,
-    body[data-mode="slots"] #overlay {
+    body[data-mode="slots"] #overlay,
+    body[data-mode="upgrade"] #overlay {
       background:
         linear-gradient(rgba(6,10,20,.58), rgba(6,10,20,.74)),
         url('/ui/start-screen.jpg') center/cover no-repeat;
@@ -894,6 +965,7 @@
     body[data-mode="menu"] #overlay,
     body[data-mode="title"] #overlay,
     body[data-mode="slots"] #overlay,
+    body[data-mode="upgrade"] #overlay,
     body[data-mode="paused"] #overlay,
     body[data-mode="gameover"] #overlay,
     body[data-mode="error"] #overlay { display: flex; }
@@ -902,6 +974,7 @@
     body[data-mode="menu"] #panelMenu,
     body[data-mode="title"] #panelTitle,
     body[data-mode="slots"] #panelSlots,
+    body[data-mode="upgrade"] #panelUpgrade,
     body[data-mode="paused"] #panelPause,
     body[data-mode="gameover"] #panelGameover,
     body[data-mode="error"] #panelError { display: block; }
@@ -918,6 +991,7 @@
     body[data-mode="menu"] #status,
     body[data-mode="title"] #status,
     body[data-mode="slots"] #status,
+    body[data-mode="upgrade"] #status,
     body[data-mode="gameover"] #status { display: none; }
 
     /* ---- 启动加载条：3D 地图有 154 MB，必须让玩家看到进度 ---- */
@@ -1195,6 +1269,16 @@
        padding:8px 12px;border-radius:8px;pointer-events:none;white-space:pre;"></div>
 
   <div id="overlay">
+    <!-- [新] 升级界面：花积分提升等级，获得永久增益 -->
+    <div class="panel" id="panelUpgrade">
+      <div class="up-head">
+        <span class="up-lv">角色等级 <b id="upLevel">Lv.0</b></span>
+        <span class="up-points">剩余积分 <b id="upPoints">0</b></span>
+      </div>
+      <div class="up-list" id="upList"></div>
+      <button class="ghost" data-action="backToMenu">返回</button>
+    </div>
+
     <!-- [新] 标题页：新建存档 / 读取存档 -->
     <div class="panel" id="panelTitle">
       <h1>蜜瓜大逃亡</h1>
@@ -1274,6 +1358,7 @@
           <ul class="pick-menu" id="diffMenu" role="listbox" hidden></ul>
         </div>
       </div>
+      <button class="ghost" data-action="openUpgrade">升级</button>
       <button data-action="start">开始</button>
       <button class="ghost" data-action="backToTitle">返回首页</button>
     </div>
