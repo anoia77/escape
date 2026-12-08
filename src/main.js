@@ -1171,15 +1171,19 @@ function updateSpectateCamera(dt = 0.016) {
   const rc = currentRoomId ? net.getRoomCache(currentRoomId) : null;
   const who = rc && rc.players ? rc.players.find((p) => p.id === id) : null;
   state.spectateName = (who && who.name) || (q.seat === 'hunter' ? '追捕者' : '逃脱者');
+  state.spectateId = id;
   state.spectateSeat = q.seat;
 
   // 把本地对应角色"挪到"目标的位置和朝向，之后用它的相机
+  //   ⚠️ 上报的 yaw 是**模型朝向**，不是视角朝向：
+  //      · 追捕者：enemy.rotation.y = input.yaw + PI  ⇒ 视角 = yaw - PI
+  //      · 逃脱者：player.rotation.y = input.yaw - PI ⇒ 视角 = yaw + PI
   if (q.seat === 'hunter') {
     if (enemy) {
       enemy.position.set(q.pos.x, q.pos.y, q.pos.z);
       enemy.rotation.y = q.yaw || 0;
     }
-    return updateEnemyCamera(enemy, player, q.yaw || 0, q.pitch || 0);
+    return updateEnemyCamera(enemy, player, (q.yaw || 0) - Math.PI, q.pitch || 0);
   }
   if (player) {
     player.position.set(q.pos.x, q.pos.y, q.pos.z);
@@ -1187,7 +1191,7 @@ function updateSpectateCamera(dt = 0.016) {
   }
   return updateCamera({
     player,
-    yaw: q.yaw || 0,
+    yaw: (q.yaw || 0) + Math.PI,
     pitch: q.pitch || 0,
     headBound: false
   });
@@ -2035,6 +2039,12 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
         enemy.position.set(p.pos.x, p.pos.y, p.pos.z);
         enemy.rotation.y = p.yaw;
         av.userData.mixer && null;   // 占位，保持结构清晰
+      }
+
+      // [联机] 观战：正在用谁的视角，就把谁的远端模型藏起来（否则第一人称里会看到自己）
+      if (state.onlineMode && state.spectating) {
+        const isWatched = (id === state.spectateId);
+        av.visible = !isWatched;
       }
 
       // 动画：act === 'run' → 跑步，否则待机
