@@ -2747,8 +2747,10 @@ async function initGame() {
                   setMode('gameover', 'lose');
                 }
               } else if (m.kind === 'caught' && m.data) {
-                // 追捕者抓住了我
-                if (m.data.targetId === net.getLobbySelfId() && state.mode === 'playing') {
+                console.log('[联机] 收到 caught 消息｜targetId', m.data.targetId,
+                  '｜我', net.getLobbySelfId(), '｜mode', state.mode);
+                // 追捕者抓住了我（当前 1v1，逃脱者只有一个；targetId 不匹配也认）
+                if (state.mode === 'playing' && state.onlineRole !== 'hunter') {
                   console.log('[联机] 被追捕者抓住了');
                   state.loseReason = 'caught';
                   state.result = 'lose';
