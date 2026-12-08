@@ -47,6 +47,7 @@ function serializeRoom(r, viewerId) {
     hostId: r.hostId,
     map: r.map,
     mode: r.mode,
+    surrenderBy: r.surrenderBy || null,
     players: r.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -346,13 +347,17 @@ wss.on('connection', (ws) => {
 
     if (m.t === 'surrender') {
       const room = lobbyRooms.get(ws.lobbyRoomId);
-      if (!room) return;
+      console.log(`[房间 ${ws.lobbyRoomId}] ${ws.cid} 投降`);
+      if (!room) { console.log('[投降] 找不到房间，丢弃'); return; }
       // 投降方认输，另一方胜利
       const msg = JSON.stringify({ t: 'surrender', id: ws.cid });
       for (const c of allClients) {
         if (c === ws || c.lobbyRoomId !== room.id || c.readyState !== 1) continue;
         try { c.send(msg); } catch { /* 忽略 */ }
       }
+      room.surrenderBy = ws.cid;     // 记录：谁投降的（客户端兜底用）
+      broadcastRoom(room.id);
+      console.log(`[房间 ${room.id}] 投降已转发（房间内 ${room.players.length} 人）`);
       return;
     }
 

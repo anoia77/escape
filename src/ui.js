@@ -54,11 +54,19 @@ export function setUIMode(mode, state) {
     // [改] 失败标题 `被 ${enemyName} 抓住了` → **「被抓住了」**（用户要求：去掉敌人名）。
     // ⚠️ "被闪电劈中了" 这条保留 —— 它和被抓住是两种不同的死法，
     //    用户只说了"改为被抓住了"，没要求合并这一支。
-    // [联机] 追捕者投降 → 显示"游戏失败"（不是被抓住/被劈中）
     const loseTitle = state.loseReason === 'surrender' ? '游戏失败'
       : state.loseReason === 'lightning' ? '被闪电劈中了'
         : '被抓住了';
-    setText('gameoverTitle', win ? `${playerName} 成功逃脱` : loseTitle);
+
+    // [联机] 追捕者视角的文案和逃脱者不同：
+    //   逃脱者赢 = 成功逃脱；追捕者赢 = 游戏胜利（不是"某人成功逃脱"）
+    let title;
+    if (state.onlineMode && state.onlineRole === 'hunter') {
+      title = win ? '游戏胜利' : '游戏失败';
+    } else {
+      title = win ? `${playerName} 成功逃脱` : loseTitle;
+    }
+    setText('gameoverTitle', title);
 
     // 新纪录提示（按**当前难度**判断，不是全局纪录）
     const rec = document.getElementById('gameoverRecord');

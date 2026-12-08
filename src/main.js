@@ -45,7 +45,7 @@ import { initItems, refreshItems, updateItems } from './items.js';
 import { initObstacles, resetObstacles, updateObstacles, resolvePlayerObstacles, breakObstaclesAt, setObstacleBreakHandler, breakObstacleAt } from './obstacles.js';
 import { tryCastSkill, updateSkill, isDashing, getSkillHUD, addCooldown } from './skill.js';
 import { burstDebris, updateEffects, clearEffects } from './fx.js';
-import { initLightning, resetLightning, updateLightning, forceCast, forceCastAt, forceSmallAt } from './lightning.js';
+import { initLightning, resetLightning, updateLightning, forceCast, forceCastAt, forceSmallAt, getLightningState } from './lightning.js';
 import { initAim, setAimActive, isAimActive, updateAim, AIM_LAYER } from './aim.js';
 import * as net from './net.js';
 import { initWeather, applyRandomWeather, updateWeather, hideWeather, showWeather, getWeather, updateHazeImmunity } from './weather.js';
@@ -287,13 +287,23 @@ function renderSpeedPanel() {
 
   const hEl = document.getElementById('spHunter');
   const eEl = document.getElementById('spEscape');
+  const slowed = (state.onlineRole !== 'hunter') && (state.playerStun > 0);
   if (hEl) hEl.textContent = hunterSpd > 0 ? hunterSpd.toFixed(2) + ' m/s' : '—';
-  if (eEl) eEl.textContent = escapeSpd > 0 ? escapeSpd.toFixed(2) + ' m/s' : '—';
+  if (eEl) {
+    eEl.textContent = escapeSpd > 0 ? escapeSpd.toFixed(2) + ' m/s' : '—';
+    eEl.style.color = slowed ? '#ff8a6a' : '#fff';
+    eEl.textContent += slowed ? ' ↓' : '';
+  }
 }
 
 function setMode(next, result = null) {
   state.mode = next;
-  state.result = result;
+  // ⚠️ gameover 不传 result 时**保持原值**：
+  //    之前无条件覆盖会把调用方刚设好的 state.result = 'win' 清成 null，
+  //    导致"投降了但另一边显示被抓住"。
+  if (!(next === 'gameover' && result === null)) {
+    state.result = result;
+  }
 
   // [联机] 暂停 = 只冻结我的输入（世界继续跑）。
   //   单机暂停本来就不推进世界，这里同样清空按键，行为一致。
@@ -783,6 +793,35 @@ const remoteAvatars = new Map();   // 网络远端玩家：id -> 真实模型实
 const _remotePos = new THREE.Vector3();
 
 /** 清掉所有远端模型（模型是 Group，要 traverse 释放） */
+window.__ls = () => getLightningState();
+window.__net = net;                 // 调试：手动发网络消息
+window.__state = state;
+window.__endVote = (r) => endVote(r);
+
+// 调试：在指定位置放一颗大雷（用于联机验证）
+if (typeof window !== 'undefined') {
+  window.__forceLightningAt = (x, z) => {
+    const ctx = {
+      playerPosition: enemy ? enemy.position : new THREE.Vector3(),
+      moveDir: new THREE.Vector3(), isMoving: false,
+      playerYaw: 0, onHit: () => {}, onSecondaryHit: () => {}
+    };
+    const ok = forceCastAt(ctx, x, z, false);
+    if (ok && net.isLobbyConnected()) net.sendAction('lightning', { x, z });
+    return ok;
+  };
+  window.__forceSmallAt = (x, z) => {
+    const ctx = {
+      playerPosition: enemy ? enemy.position : new THREE.Vector3(),
+      moveDir: new THREE.Vector3(), isMoving: false,
+      playerYaw: 0, onHit: () => {}, onSecondaryHit: () => {}
+    };
+    const ok = forceSmallAt(ctx, x, z);
+    if (ok && net.isLobbyConnected()) net.sendAction('lightningSmall', { x, z });
+    return ok;
+  };
+}
+
 // 调试：查看本地角色可见性（确认联机没污染单机）
 if (typeof window !== 'undefined') {
   window.__vis = () => ({
@@ -1242,8 +1281,9 @@ function endVote(result) {
     state.result = 'lose';
     state.vote = null;
     // [联机] 通知对方：他赢了（投降必须让双方同时结束）
+    console.log('[联机] 投降 → 发送广播｜onlineMode', state.onlineMode, 'lobby', net.isLobbyConnected());
     if (state.onlineMode && net.isLobbyConnected()) net.surrenderReq();
-    setMode('gameover');
+    setMode('gameover', 'lose');
     return;
   }
 
@@ -1272,14 +1312,7 @@ function updateVote(dt) {
   }
 
   if (state.onlineMode && state.onlineRole === 'escape') {
-    // 人机 20 秒时发起一次投票
-    if (!state.vote && state.voteCooldown <= 0 && state.voteResultTimer <= 0 && state.botSurrenderSec >= 0) {
-      state.botSurrenderSec += dt;
-      if (state.botSurrenderSec >= BOT_INITIATE_SEC) {
-        state.botSurrenderSec = -1;   // 只发起一次
-        startVote('玩家2');
-      }
-    }
+    // [改] 取消"20 秒后自动发起投降"：只能由玩家自己在暂停界面发起
 
     // 玩家按 Y / N
     const key = consumeVote();
@@ -1384,6 +1417,8 @@ function onLightningHit() {
   // 不判负：把星见雅的速度压下来一段时间
   player.userData.stunTimer = CONFIG.lightning.hitSlowSec;
   state.playerStun = CONFIG.lightning.hitSlowSec;
+  state.hitFlash = 0.35;   // 屏幕红闪，让玩家明确"我被劈中了"
+  console.log(`[联机] 被落雷劈中 → 减速 ${CONFIG.lightning.hitSlowSec}s`);
 }
 
 /**
@@ -2022,6 +2057,20 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
 function animate() {
   requestAnimationFrame(animate);
   renderSpeedPanel();
+  // 被落雷劈中的红闪
+  {
+    let flash = document.getElementById('hitFlash');
+    if (!flash) {
+      flash = document.createElement('div');
+      flash.id = 'hitFlash';
+      flash.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:55;'
+        + 'background:radial-gradient(circle,rgba(255,60,40,0) 40%,rgba(255,60,40,.45) 100%);'
+        + 'opacity:0;transition:opacity .12s';
+      document.body.appendChild(flash);
+    }
+    flash.style.opacity = state.hitFlash > 0 ? '1' : '0';
+    if (state.hitFlash > 0) state.hitFlash = Math.max(0, state.hitFlash - 0.016);
+  }
   if (!player || !enemy) return;
 
   timer.update();
@@ -2539,6 +2588,14 @@ async function initGame() {
               //   否则开局后服务端一推 room，玩家就被踢回房间卡片。
               if (state.mode === 'playing' || state.mode === 'paused' || state.mode === 'gameover') {
                 currentRoomId = room.id;
+                // [联机] 兜底：房间里有"投降"标记且不是我 → 我赢
+                if (room.surrenderBy && room.surrenderBy !== net.getLobbySelfId()
+                    && (state.mode === 'playing' || state.mode === 'paused')) {
+                  console.log('[联机] 房间广播显示对方已投降 → 我方胜利');
+                  state.result = 'win';
+                  state.loseReason = null;
+                  setMode('gameover', 'win');
+                }
                 return;
               }
 
@@ -2552,7 +2609,7 @@ async function initGame() {
               console.log('[联机] 对方投降 → 我方胜利');
               state.result = 'win';
               state.loseReason = null;
-              setMode('gameover');
+              setMode('gameover', 'win');
             },
             action: (m) => {
               // 远端事件：目前只处理蜜瓜拾取
@@ -2566,6 +2623,7 @@ async function initGame() {
                 const d = new THREE.Vector3(m.data.dirX || 0, 0, m.data.dirZ || 0);
                 forceArc(fake, d, scene);
               } else if ((m.kind === 'lightning' || m.kind === 'lightningSmall') && m.data) {
+
                 // 远端追捕者放的雷：在本地播一遍（警告圈 + 闪电），逃脱者能看见并躲开
                 const ctx2 = {
                   playerPosition: player ? player.position : new THREE.Vector3(),
@@ -2961,7 +3019,9 @@ async function initGame() {
               // 追捕者：直接投降 = 本局失败
               state.loseReason = 'surrender';
               state.result = 'lose';
-              setMode('gameover');
+              // [联机] 必须广播：否则对方还在游戏里毫无感知
+              if (state.onlineMode && net.isLobbyConnected()) net.surrenderReq();
+              setMode('gameover', 'lose');
             }
           });
       },
