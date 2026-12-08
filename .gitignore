@@ -49,3 +49,7 @@ public/models/map.original.glb
 # 临时测试脚本
 _*.mjs
 _*.png
+
+# 临时工具（cloudflared 隧道用的二进制，别进仓库）
+cloudflared.exe
+cloudflared
