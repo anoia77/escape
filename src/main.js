@@ -225,7 +225,9 @@ const _enemyBack = new THREE.Vector3();
  *   观察模式：看向星见雅。
  * @returns {THREE.PerspectiveCamera}
  */
-function updateEnemyCamera(e, p) {
+function updateEnemyCamera(e, p, yawOverride = null, pitchOverride = null) {
+  const camYaw = yawOverride ?? input.yaw;
+  const camPitchIn = pitchOverride ?? input.pitch;
   const ud = e.userData || {};
 
   // 位置：跟随头骨的世界坐标（"绑在她头上" = 跟着头走，不是做父子级挂载）
@@ -241,7 +243,7 @@ function updateEnemyCamera(e, p) {
   }
   // 相机沿视线**反方向**后移（默认 2cm）：贴脸太近时能看到自己的睫毛/头骨内壁
   if (state.onlineMode) {
-    const back = _enemyBack.set(0, 0, 1).applyAxisAngle(UP_AXIS, input.yaw);
+    const back = _enemyBack.set(0, 0, 1).applyAxisAngle(UP_AXIS, camYaw);
     _enemyEye.addScaledVector(back, CONFIG.online.hunter.camBackOffset || 0);
   }
   enemyCam.position.copy(_enemyEye);
@@ -249,8 +251,8 @@ function updateEnemyCamera(e, p) {
   if (state.onlineMode) {
     // 联机抬头有上限（默认 10°）：平视为 0，鼠标继续上滑也不会超过
     const upLimit = CONFIG.online.hunter.maxPitchUpDeg * Math.PI / 180;
-    const pitch = Math.min(input.pitch, upLimit);
-    enemyCam.rotation.set(pitch, input.yaw, 0, 'YXZ');
+    const pitch = Math.min(camPitchIn, upLimit);
+    enemyCam.rotation.set(pitch, camYaw, 0, 'YXZ');
   } else {
     _enemyLook.copy(p.position);
     _enemyLook.y += 1.1;
@@ -1151,52 +1153,44 @@ function spectateTargets() {
 }
 
 function updateSpectateCamera(dt = 0.016) {
-  const list = spectateTargets();
-  if (!list.length) return null;
+  // [联机] 观战 = 用目标玩家的第一人称视角（不是自由相机）
+  const peers = [...net.getPeers().entries()]
+    .filter(([, q]) => (q.seat === 'hunter' || q.seat === 'escape') && q.pos);
+  if (!peers.length) return null;
 
-  if (state.spectateIdx >= list.length) state.spectateIdx = 0;
+  if (state.spectateIdx >= peers.length) state.spectateIdx = 0;
 
-  // 左键：切换下一个目标
+  // 左键：切换下一个观战对象
   if (input.mouseLeftClicked) {
     input.mouseLeftClicked = false;
-    state.spectateIdx = (state.spectateIdx + 1) % list.length;
-    console.log('[观战] 切换到目标', state.spectateIdx + 1, '/', list.length);
+    state.spectateIdx = (state.spectateIdx + 1) % peers.length;
+    console.log('[观战] 切换到', peers[state.spectateIdx][1].seat);
   }
 
-  const t = list[state.spectateIdx];
-  if (!t) return null;
+  const [id, q] = peers[state.spectateIdx];
+  const rc = currentRoomId ? net.getRoomCache(currentRoomId) : null;
+  const who = rc && rc.players ? rc.players.find((p) => p.id === id) : null;
+  state.spectateName = (who && who.name) || (q.seat === 'hunter' ? '追捕者' : '逃脱者');
+  state.spectateSeat = q.seat;
 
-  // 环绕角度：鼠标左右移动直接改（不受 input.remoteFrozen 影响）
-  const yaw = state.spectateYaw || 0;
-  const back = CONFIG.online.spectateDistance || 3.6;
-  const height = CONFIG.online.spectateHeight || 1.9;
-
-  // [联机] WASD 自由平移（相对目标，用鼠标朝向作为前后左右）
-  const off = state.spectateOffset || (state.spectateOffset = new THREE.Vector3());
-  const speed = 6.5;
-  const fx = -Math.sin(yaw);      // 相机看向目标的方向
-  const fz = -Math.cos(yaw);
-  const rx = Math.cos(yaw);
-  const rz = -Math.sin(yaw);
-  if (input.keys['KeyW']) { off.x += fx * speed * dt; off.z += fz * speed * dt; }
-  if (input.keys['KeyS']) { off.x -= fx * speed * dt; off.z -= fz * speed * dt; }
-  if (input.keys['KeyA']) { off.x -= rx * speed * dt; off.z -= rz * speed * dt; }
-  if (input.keys['KeyD']) { off.x += rx * speed * dt; off.z += rz * speed * dt; }
-  if (input.keys['Space']) off.y += speed * dt;
-  if (input.keys['ShiftLeft']) off.y -= speed * dt;
-  // 距离限制，别飞太远
-  if (off.length() > 40) off.setLength(40);
-
-  const pitch = state.spectatePitch || 0;
-  spectateCam.position.set(
-    t.position.x + Math.sin(yaw) * back + off.x,
-    t.position.y + height + pitch * 2.2 + off.y,
-    t.position.z + Math.cos(yaw) * back + off.z
-  );
-  _specLook.set(t.position.x, t.position.y + 1.05, t.position.z);
-  spectateCam.lookAt(_specLook);
-
-  return spectateCam;
+  // 把本地对应角色"挪到"目标的位置和朝向，之后用它的相机
+  if (q.seat === 'hunter') {
+    if (enemy) {
+      enemy.position.set(q.pos.x, q.pos.y, q.pos.z);
+      enemy.rotation.y = q.yaw || 0;
+    }
+    return updateEnemyCamera(enemy, player, q.yaw || 0, q.pitch || 0);
+  }
+  if (player) {
+    player.position.set(q.pos.x, q.pos.y, q.pos.z);
+    player.rotation.y = q.yaw || 0;
+  }
+  return updateCamera({
+    player,
+    yaw: q.yaw || 0,
+    pitch: q.pitch || 0,
+    headBound: false
+  });
 }
 
 /** [联机] 观战者退出：清状态 + 回大厅（房间保留，只是离开） */
@@ -1943,7 +1937,9 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
   // [新] 蜜瓜自转（和 HUD 上的蜜瓜一致的手感）。必须在 mixer.update 之后 ——
   //   否则骨骼动画会把这个旋转覆盖掉。
   if (player.userData.melonMesh) player.userData.melonMesh.rotation.y += dt * 0.8;
-  if (onlineHunter) {
+  if (state.onlineMode && state.spectating) {
+    // [联机] 观战：本地角色位置/朝向由 updateSpectateCamera 接管，这里什么都不做
+  } else if (onlineHunter) {
     // [联机] 追捕者位：星见雅是静态占位，不读输入
     //   ⚠️ 不能传 player.rotation.y —— updatePlayer 内部会写
     //      player.rotation.y = yaw - π + modelRotationY，
@@ -1994,10 +1990,17 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
           + 'padding:6px 10px;border-radius:6px;pointer-events:none;white-space:pre';
         document.body.appendChild(hud);
       }
+      // [联机] 观战：左下角显示当前在观战谁
+      if (state.onlineMode && state.spectating && state.spectateName) {
+        hud.textContent = `观战中：${state.spectateName}`
+          + `（${state.spectateSeat === 'hunter' ? '追捕者' : '逃脱者'}）`
+          + '\n左键切换  R 暂停';
+      } else {
       const arr = [...net.getPeers().entries()];
       hud.textContent = arr.length
         ? arr.map(([id, p]) => `远端 ${id.slice(0,4)} ${p.seat}\n  ${p.pos ? p.pos.x.toFixed(1)+','+p.pos.z.toFixed(1) : '无位置'}  ${p.act||''}`).join('\n')
         : '远端 0 人';
+      }
     }
 
     // 每 2 秒报告一次远端状态（便于确认同步是否在跑）
