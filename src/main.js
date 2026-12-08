@@ -2765,7 +2765,8 @@ async function initGame() {
               } else if (m.kind === 'obstacleBreak' && m.data) {
                 breakObstacleAt(m.data.x, m.data.z);
               } else if (m.kind === 'timeStop' && m.data) {
-                // 对方释放时间停止：我也被冻结（不能动、不能转视角、不能放技能）
+                // 只有追捕者会被对方的时间停止冻住（释放者本人不受影响）
+                if (state.onlineRole !== 'hunter') return;
                 remoteControl.timeStop = m.data.sec || CONFIG.gain.timeStopSec || 3;
                 // 视觉同步：在本地的"释放者位置"播一遍扩散球，让双方看到同一个效果
                 const src = m.data.x != null
@@ -2792,7 +2793,8 @@ async function initGame() {
                   setMode('gameover', 'lose');
                 }
               } else if (m.kind === 'freeze' && m.data) {
-                // 被冰球打中：进入冰冻（控制 + 屏幕结霜）
+                // 冰锥只冻追捕者；逃脱者是释放方，绝不能因此动不了
+                if (state.onlineRole !== 'hunter') return;
                 remoteControl.freeze = m.data.sec || CONFIG.gain.freezeSec || 3;
                 console.log(`[联机] 被冰锥冻住 ${remoteControl.freeze}s`);
               } else if (m.kind === 'iceCone' && m.data) {
