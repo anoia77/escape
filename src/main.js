@@ -1150,7 +1150,7 @@ function spectateTargets() {
   return list;
 }
 
-function updateSpectateCamera() {
+function updateSpectateCamera(dt = 0.016) {
   const list = spectateTargets();
   if (!list.length) return null;
 
@@ -1171,11 +1171,27 @@ function updateSpectateCamera() {
   const back = CONFIG.online.spectateDistance || 3.6;
   const height = CONFIG.online.spectateHeight || 1.9;
 
+  // [联机] WASD 自由平移（相对目标，用鼠标朝向作为前后左右）
+  const off = state.spectateOffset || (state.spectateOffset = new THREE.Vector3());
+  const speed = 6.5;
+  const fx = -Math.sin(yaw);      // 相机看向目标的方向
+  const fz = -Math.cos(yaw);
+  const rx = Math.cos(yaw);
+  const rz = -Math.sin(yaw);
+  if (input.keys['KeyW']) { off.x += fx * speed * dt; off.z += fz * speed * dt; }
+  if (input.keys['KeyS']) { off.x -= fx * speed * dt; off.z -= fz * speed * dt; }
+  if (input.keys['KeyA']) { off.x -= rx * speed * dt; off.z -= rz * speed * dt; }
+  if (input.keys['KeyD']) { off.x += rx * speed * dt; off.z += rz * speed * dt; }
+  if (input.keys['Space']) off.y += speed * dt;
+  if (input.keys['ShiftLeft']) off.y -= speed * dt;
+  // 距离限制，别飞太远
+  if (off.length() > 40) off.setLength(40);
+
   const pitch = state.spectatePitch || 0;
   spectateCam.position.set(
-    t.position.x + Math.sin(yaw) * back,
-    t.position.y + height + pitch * 2.2,
-    t.position.z + Math.cos(yaw) * back
+    t.position.x + Math.sin(yaw) * back + off.x,
+    t.position.y + height + pitch * 2.2 + off.y,
+    t.position.z + Math.cos(yaw) * back + off.z
   );
   _specLook.set(t.position.x, t.position.y + 1.05, t.position.z);
   spectateCam.lookAt(_specLook);
@@ -1244,7 +1260,8 @@ function beginSpectate(msg) {
 
   // 观战时完全冻结输入，只保留左键切视角和 R 暂停
   input.frozen = false;          // R 键要能用
-  input.remoteFrozen = true;
+  input.remoteFrozen = false;    // 观战要能读 WASD 移动相机，角色移动另外拦截
+  state.spectateOffset = new THREE.Vector3(0, 0, 0);
 
   document.body.dataset.online = '1';
   document.body.dataset.role = 'spectator';
@@ -1835,10 +1852,14 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
 
   moveDir.set(0, 0, 0);
   let isMoving = false;
+  // [联机] 观战者不控制任何角色
+  const _noMove = state.onlineMode && state.spectating;
+  if (!_noMove) {
   if (input.keys['KeyW']) { moveDir.add(forwardVec); isMoving = true; }
   if (input.keys['KeyS']) { moveDir.sub(forwardVec); isMoving = true; }
   if (input.keys['KeyA']) { moveDir.sub(rightVec); isMoving = true; }
   if (input.keys['KeyD']) { moveDir.add(rightVec); isMoving = true; }
+  }   // end 非观战
 
   // ---- E 键 ----
   //   单机：星见雅冲刺（原逻辑，未改动）
@@ -2336,19 +2357,10 @@ function animate() {
 
   // R 键：游玩中 → 暂停，暂停中 → 继续。其他状态不响应。
   if (consumePauseToggle()) {
-    // [联机] 观战时 R = 弹出「退出观战 / 继续观战」
+    // [联机] 观战时 R = 正常暂停面板（按钮换成「继续观战 / 退出观战」）
     if (state.onlineMode && state.spectating) {
-      if (document.pointerLockElement) document.exitPointerLock();
-      showConfirm('观战暂停',
-        '要退出观战回到大厅吗？点「取消」继续观战。',
-        () => {
-          state.spectating = false;
-          leaveRoomFromSpectate();
-        },
-        () => {
-          // 继续观战：重新锁鼠标
-          renderer.domElement.requestPointerLock?.();
-        });
+      if (state.mode === 'playing') setMode('paused');
+      else if (state.mode === 'paused') setMode('playing');
       return;
     }
     if (state.mode === 'playing') setMode('paused');
@@ -2435,7 +2447,7 @@ function animate() {
   let activeCamera;
   // [联机] 观战：独立相机，直接看着目标
   if (state.onlineMode && state.spectating) {
-    activeCamera = updateSpectateCamera() || cameraFPV;
+    activeCamera = updateSpectateCamera(dt) || cameraFPV;
   } else {
   // [联机] 追捕者位才用月城柳相机；逃脱者位和单机一样用星见雅相机
   const hunterView = state.onlineMode
@@ -3419,6 +3431,12 @@ async function initGame() {
               setMode('gameover', 'lose');
             }
           });
+      },
+      // [联机] 观战者：退出观战回大厅
+      leaveSpectate: () => {
+        if (!state.spectating) return;
+        state.spectating = false;
+        leaveRoomFromSpectate();
       },
       // [联机] 结算后回房间
       toRoom: () => returnToRoom(),

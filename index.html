@@ -950,6 +950,13 @@
     }
     body[data-online="1"] #btnSurrender { display: block; }
 
+    /* [联机] 观战者的暂停面板：只留「继续观战」+「退出观战」 */
+    #btnLeaveSpectate { display: none; }
+    body[data-role="spectator"] #btnSurrender,
+    body[data-role="spectator"] [data-action="restart"],
+    body[data-role="spectator"] [data-action="toMenu"] { display: none !important; }
+    body[data-role="spectator"] #btnLeaveSpectate { display: block; }
+
     /* 联机结算：只留"返回房间" */
     body[data-online="1"] #panelGameover [data-action="restart"],
     body[data-online="1"] #panelGameover [data-action="toMenu"] {
@@ -1973,6 +1980,8 @@
       <button data-action="toMenu" class="ghost">回到开始界面</button>
       <!-- [联机] 追捕者的额外选项：发起投降（只影响本局，不退出房间） -->
       <button data-action="surrender" class="ghost" id="btnSurrender">发起投降</button>
+      <!-- [联机] 观战者：暂停时只留「退出观战」 -->
+      <button data-action="leaveSpectate" class="ghost" id="btnLeaveSpectate">退出观战</button>
       <!-- 新纪录提示：绝对定位在面板下方，不占布局，标题和按钮位置不变 -->
       <div id="gameoverRecord" hidden></div>
     </div>
