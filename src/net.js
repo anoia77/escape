@@ -90,7 +90,17 @@ export function connectLobby(url, cb = {}) {
     return Promise.resolve();
   }
 
-  const u = url || `ws://${location.hostname}:8081`;
+  // 联机服务地址优先级：
+  //   ① 显式传入（调试用）
+  //   ② 构建期环境变量 VITE_WS_URL（部署到 Netlify/Vercel 时填公网地址）
+  //   ③ 本地开发：当前主机的 8081
+  //   ④ HTTPS 页面必须用 wss://，否则浏览器直接拦
+  const envUrl = (typeof import.meta !== 'undefined' && import.meta.env)
+    ? import.meta.env.VITE_WS_URL
+    : undefined;
+  const u = url || envUrl || (location.protocol === 'https:'
+    ? `wss://${location.hostname}`
+    : `ws://${location.hostname}:8081`);
   return new Promise((resolve, reject) => {
     let settled = false;
     lobbyWs = new WebSocket(u);
