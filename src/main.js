@@ -1935,10 +1935,11 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
       const startedAt = state._onlineStartedAt || 0;
       // ② 逃脱者正在冰锥冻结 / 时停的持续期间，免疫抓捕
       const escapeImmune = remoteControl.freeze > 0 || remoteControl.timeStop > 0;
-      if (now - startedAt < 2500) return;
-      if (escapeImmune) return;
-      // 限频，别每帧发消息
-      if (!state._catchCheckAt || now - state._catchCheckAt > 120) {
+      const inGrace = (now - startedAt) < 2500;
+      // ⚠️ 这里不能用 return —— 会直接退出整个 updateWorld，
+      //    导致后面的远端清理 / 投票 / 技能 / 体力全被跳过。
+      if (!inGrace && !escapeImmune
+          && (!state._catchCheckAt || now - state._catchCheckAt > 120)) {
         state._catchCheckAt = now;
         for (const [id, q] of net.getPeers()) {
           if (q.seat === 'hunter' || !q.pos) continue;
