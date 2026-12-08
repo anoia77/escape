@@ -1,0 +1,9 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# 前端是 SPA：所有未知路径回落到 index.html
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
