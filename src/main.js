@@ -1202,6 +1202,25 @@ function updateSpectateCamera(dt = 0.016) {
   });
 }
 
+/** [联机] 顶部连接提示：'' = 隐藏。纯展示，不拦截点击。 */
+function showConnHint(text) {
+  let el = document.getElementById('connHint');
+  if (!text) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'connHint';
+    el.style.cssText = 'position:fixed;left:50%;top:18px;transform:translateX(-50%);'
+      + 'padding:8px 16px;border-radius:999px;z-index:70;pointer-events:none;'
+      + 'background:rgba(12,16,24,.86);color:#cfe3ff;font-size:13px;'
+      + 'border:1px solid rgba(140,190,255,.32);backdrop-filter:blur(6px)';
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+}
+
 /** [联机] 观战者退出：清状态 + 回大厅（房间保留，只是离开） */
 function leaveRoomFromSpectate() {
   state.spectating = false;
@@ -2901,6 +2920,7 @@ async function initGame() {
         // [联机·网络] 进大厅就连服务端，拿到跨浏览器的房间列表
         if (CONFIG.net && CONFIG.net.enabled && !net.isLobbyConnected()) {
           net.connectLobby(null, {
+            status: (st) => showConnHint(st === 'slow' ? '正在连接服务器（首次访问约需 30 秒）…' : ''),
             rooms: () => refreshLobby(),
             room: (room) => {
               if (!room) return;
@@ -3118,9 +3138,10 @@ async function initGame() {
             error: (msg) => showNotice('联机提示', msg)
           }).catch((err) => {
             console.warn('[联机] 大厅连接失败：', err && err.message);
+            showConnHint('');   // 收起"正在连接"提示，改弹失败说明
             // 让用户一眼看到：连不上服务端时会退回本地模式（只能看到自己建过的房间）
             showNotice('无法连接联机服务',
-              `请确认已运行 node server/index.js\n（${err && err.message ? err.message : '连接失败'}）`);
+              `服务器可能正在唤醒，请稍等 30 秒后重试。\n（${err && err.message ? err.message : '连接失败'}）`);
             refreshLobby();
           });
         }

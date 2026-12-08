@@ -105,13 +105,23 @@ export function connectLobby(url, cb = {}) {
     let settled = false;
     lobbyWs = new WebSocket(u);
 
+    // [改] 5s → 90s：云端服务（Render 等）冷启动要 30~60 秒，5 秒必然误判超时。
+    //   连上之前如果超过 3 秒，通知界面显示"正在唤醒服务器"，避免用户以为卡死。
+    const slowTimer = setTimeout(() => {
+      if (settled) return;
+      if (lobbyListeners.status) lobbyListeners.status('slow');
+    }, 3000);
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject(new Error('大厅连接超时'));
-    }, 5000);
+      clearTimeout(slowTimer);
+      reject(new Error('大厅连接超时（90 秒）'));
+    }, 90000);
 
     lobbyWs.onopen = () => {
+      clearTimeout(slowTimer);
+      if (lobbyListeners.status) lobbyListeners.status('open');
       lobbyConnected = true;
       sendLobby({ t: 'lobby' });
       if (!settled) { settled = true; clearTimeout(timer); resolve(); }
