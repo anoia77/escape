@@ -426,6 +426,15 @@ function resetGame(usePick = false) {
   state.cooldownNoticeText = '';
   state.skillHitFlash = 0;
   state.loseReason = null;
+  state.result = null;          // 上一局的胜负不能带进这一局
+  state.hitFlash = 0;
+  // 被时停 / 冰冻的控制状态也要清，否则新一局开局就动不了
+  remoteControl.timeStop = 0;
+  remoteControl.freeze = 0;
+  input.remoteFrozen = false;
+  // 抓捕判定的时间戳（开局保护期用）
+  state._catchCheckAt = 0;
+  state._onlineStartedAt = performance.now();
 
   // 清掉地图碰撞用的"上一帧位置"，否则重开第一帧会拿上局的坐标去解算
   player.userData.mapPrevX = undefined;
@@ -1898,10 +1907,36 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
       }
     }
 
+    // [联机] 角色间碰撞：不能穿进对方身体里
+    //   · 只推自己（远端位置是网络来的，推它会抖）
+    //   · 半径取两人身体半径之和
+    if (state.onlineMode && state.mode === 'playing' && player && enemy) {
+      const R = CONFIG.online.characterRadius || 0.42;
+      const mind = R * 2;
+      // 只推**自己操控**的那个（远端位置来自网络，推它会抖）
+      const self = state.onlineRole === 'hunter' ? enemy : player;
+      for (const [, q] of net.getPeers()) {
+        if (!q.pos) continue;
+        const dx = self.position.x - q.pos.x;
+        const dz = self.position.z - q.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.0001 || d >= mind) continue;
+        const push = (mind - d) * 0.55;     // 每帧推一部分，别硬拽
+        self.position.x += (dx / d) * push;
+        self.position.z += (dz / d) * push;
+      }
+    }
+
     // [联机] 追捕者抓捕判定：靠近任意远端逃脱者就算抓住
     if (state.onlineMode && state.onlineRole === 'hunter' && enemy && state.mode === 'playing') {
       const R = CONFIG.collision.catchDistance || 1.5;
       const now = performance.now();
+      // ① 开局保护期：出生点可能贴得很近，前 2.5 秒不判抓
+      const startedAt = state._onlineStartedAt || 0;
+      // ② 逃脱者正在冰锥冻结 / 时停的持续期间，免疫抓捕
+      const escapeImmune = remoteControl.freeze > 0 || remoteControl.timeStop > 0;
+      if (now - startedAt < 2500) return;
+      if (escapeImmune) return;
       // 限频，别每帧发消息
       if (!state._catchCheckAt || now - state._catchCheckAt > 120) {
         state._catchCheckAt = now;

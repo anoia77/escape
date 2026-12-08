@@ -1732,6 +1732,8 @@ CONFIG.net = {
 };
 
 CONFIG.online = {
+  // 角色身体半径（米）：追捕者和逃脱者不能互相穿过
+  characterRadius: 0.42,
   hunter: {
     speed: 9,              // 追捕者（月城柳）基础移速 m/s
     modelYaw: Math.PI,     // 模型朝向补偿：敌人模型面朝 +Z、相机看 -Z ⇒ 需要转 180° 才同向
