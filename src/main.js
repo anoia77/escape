@@ -208,6 +208,13 @@ const enemyCam = new THREE.PerspectiveCamera(
   CONFIG.camera.fov, window.innerWidth / window.innerHeight,
   CONFIG.camera.near, CONFIG.camera.far
 );
+// [联机] 观战专用相机：直接看着目标，不绑到任何角色骨骼上
+const spectateCam = new THREE.PerspectiveCamera(
+  CONFIG.camera.fov, window.innerWidth / window.innerHeight,
+  CONFIG.camera.near, CONFIG.camera.far
+);
+const _specLook = new THREE.Vector3();
+
 const _enemyEye = new THREE.Vector3();
 const _enemyLook = new THREE.Vector3();
 const _enemyBack = new THREE.Vector3();
@@ -1143,11 +1150,12 @@ function spectateTargets() {
   return list;
 }
 
-function updateSpectateCamera(dt) {
+function updateSpectateCamera() {
   const list = spectateTargets();
-  if (!list.length) return;
+  if (!list.length) return null;
 
   if (state.spectateIdx >= list.length) state.spectateIdx = 0;
+
   // 左键：切换下一个目标
   if (input.mouseLeftClicked) {
     input.mouseLeftClicked = false;
@@ -1156,19 +1164,23 @@ function updateSpectateCamera(dt) {
   }
 
   const t = list[state.spectateIdx];
-  if (!t) return;
+  if (!t) return null;
 
-  // 相机挂在 player 头骨上 → 把 player 挪到目标身后一点，看向目标
-  const back = 3.2;
-  const ang = input.yaw;   // 用鼠标左右决定环绕角度
-  player.position.set(
-    t.position.x + Math.sin(ang) * back,
-    t.position.y + 1.6,
-    t.position.z + Math.cos(ang) * back
+  // 环绕角度：鼠标左右移动直接改（不受 input.remoteFrozen 影响）
+  const yaw = state.spectateYaw || 0;
+  const back = CONFIG.online.spectateDistance || 3.6;
+  const height = CONFIG.online.spectateHeight || 1.9;
+
+  const pitch = state.spectatePitch || 0;
+  spectateCam.position.set(
+    t.position.x + Math.sin(yaw) * back,
+    t.position.y + height + pitch * 2.2,
+    t.position.z + Math.cos(yaw) * back
   );
-  player.rotation.y = Math.atan2(t.position.x - player.position.x, t.position.z - player.position.z);
+  _specLook.set(t.position.x, t.position.y + 1.05, t.position.z);
+  spectateCam.lookAt(_specLook);
 
-  // 相机朝向目标（相机是 player 头骨的子级，靠 player.rotation.y 转）
+  return spectateCam;
 }
 
 /** [联机] 观战者退出：清状态 + 回大厅（房间保留，只是离开） */
@@ -1212,6 +1224,7 @@ function beginSpectate(msg) {
   state.onlineRole = 'spectator';
   state.spectating = true;
   state.spectateIdx = 0;
+  state.spectateYaw = Math.PI;   // 初始站在目标正后方
   state.onlineEscapes = (msg.players || []).filter((p) => p.seat === 'escape').length || 1;
   state.result = null;
   state.loseReason = null;
@@ -2420,6 +2433,10 @@ function animate() {
   //      联机时若还调用它，星见雅的头就会跟着月城柳的鼠标一起上下转
   //      —— 这正是"两个人同时转头"的原因。联机里星见雅是静态占位，头必须冻结。
   let activeCamera;
+  // [联机] 观战：独立相机，直接看着目标
+  if (state.onlineMode && state.spectating) {
+    activeCamera = updateSpectateCamera() || cameraFPV;
+  } else {
   // [联机] 追捕者位才用月城柳相机；逃脱者位和单机一样用星见雅相机
   const hunterView = state.onlineMode
     ? state.onlineRole === 'hunter'
@@ -2434,6 +2451,7 @@ function animate() {
       pitch: input.pitch,
       headBound: isCameraBound()
     });
+  }
   }
   updateSun(player.position);
   // [阶段 0] 把太阳方向和雾同步给自研材质（天气会改这两样，必须每帧刷）
@@ -2496,11 +2514,6 @@ function animate() {
   // [联机] 追捕者是玩家操控，不走 updateEnemy —— 冻结 / 减速计时器要手动推进，
   //   否则被冻住永远是蓝的、被减速永远回不来。
   if (state.onlineMode && enemy) tickEnemyTimers(dt, enemy);
-
-  // [联机] 观战：相机跟着目标，左键切换
-  if (state.onlineMode && state.spectating) {
-    updateSpectateCamera(dt);
-  }
 
   // [联机] 被时停 / 冰冻控制：递减计时，期间封锁输入
   if (state.onlineMode) {

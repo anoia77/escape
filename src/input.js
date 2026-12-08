@@ -94,6 +94,16 @@ export function initInput(domElement) {
 
   document.addEventListener('mousemove', (e) => {
     if (!input.pointerLocked) return;
+    // [联机] 观战：鼠标左右控制环绕角度（不受 remoteFrozen 限制）
+    if (window.__state && window.__state.spectating) {
+      const dx = e.movementX || 0;
+      const dy = e.movementY || 0;
+      window.__state.spectateYaw = (window.__state.spectateYaw || 0) - dx * 0.004;
+      // 俯仰：限制在 ±0.6 弧度，别翻到地下
+      window.__state.spectatePitch = Math.max(-0.5, Math.min(0.9,
+        (window.__state.spectatePitch || 0) + dy * 0.003));
+      return;
+    }
     if (input.frozen || input.remoteFrozen) return;   // 暂停 / 被控制：视角也不动
 
     if (skipNextMove) { skipNextMove = false; return; }
