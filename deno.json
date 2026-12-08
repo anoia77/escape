@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "ws": "npm:ws@8",
+    "crypto": "node:crypto",
+    "url": "node:url"
+  },
+  "tasks": {
+    "start": "deno run --allow-net --allow-env server/deno.js"
+  }
+}
