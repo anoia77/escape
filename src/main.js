@@ -318,6 +318,11 @@ function setMode(next, result = null) {
     input.voteNoQueued = false;
   } else if (next === 'playing') {
     input.frozen = false;
+  } else if (next === 'gameover' || next === 'menu') {
+    // 暂停中被打死 / 投降 → 结算界面也必须解冻，否则回房间后动不了
+    input.frozen = false;
+    input.remoteFrozen = false;
+    input.keys = {};
   }
 
   // [重要] 先记录、再渲染：
@@ -1127,6 +1132,113 @@ function checkAllReady() {
  * @param {object} room 房间
  * @param {Array} list 参战名单（含各自选的技能）
  */
+/** 观战可选的目标：真逃脱者 / 追捕者 / 克隆体 */
+function spectateTargets() {
+  const list = [];
+  if (player && player.visible !== false) list.push(player);
+  // 追杀者（月城柳）：本地不可见时用远端模型代替
+  for (const [, av] of remoteAvatars) list.push(av);
+  for (const c of escapeClones) list.push(c);
+  if (!list.length && enemy) list.push(enemy);
+  return list;
+}
+
+function updateSpectateCamera(dt) {
+  const list = spectateTargets();
+  if (!list.length) return;
+
+  if (state.spectateIdx >= list.length) state.spectateIdx = 0;
+  // 左键：切换下一个目标
+  if (input.mouseLeftClicked) {
+    input.mouseLeftClicked = false;
+    state.spectateIdx = (state.spectateIdx + 1) % list.length;
+    console.log('[观战] 切换到目标', state.spectateIdx + 1, '/', list.length);
+  }
+
+  const t = list[state.spectateIdx];
+  if (!t) return;
+
+  // 相机挂在 player 头骨上 → 把 player 挪到目标身后一点，看向目标
+  const back = 3.2;
+  const ang = input.yaw;   // 用鼠标左右决定环绕角度
+  player.position.set(
+    t.position.x + Math.sin(ang) * back,
+    t.position.y + 1.6,
+    t.position.z + Math.cos(ang) * back
+  );
+  player.rotation.y = Math.atan2(t.position.x - player.position.x, t.position.z - player.position.z);
+
+  // 相机朝向目标（相机是 player 头骨的子级，靠 player.rotation.y 转）
+}
+
+/** [联机] 观战者退出：清状态 + 回大厅（房间保留，只是离开） */
+function leaveRoomFromSpectate() {
+  state.spectating = false;
+  state.onlineMode = false;
+  input.remoteFrozen = false;
+  input.frozen = false;
+  player.visible = true;
+  if (enemy) enemy.visible = true;
+  clearEscapeClones();
+  disposeRemoteAvatars();
+  clearFrostOverlay();
+  document.body.dataset.online = '';
+  document.body.removeAttribute('data-online');
+  if (document.pointerLockElement) document.exitPointerLock();
+  resetGame();
+  lobbyLeft = true;
+  if (net.isLobbyConnected()) net.leaveRoomReq();
+  currentRoomId = null;
+  lobbyPage = 1;
+  refreshLobby();
+  setMode('lobby');
+}
+
+/**
+ * [联机] 观战模式：坐在预备区的人进游戏后只能看，不能打。
+ *   · 左键在存活角色之间切换视角
+ *   · R 键暂停（只有"退出观战 / 返回游戏"两个按钮）
+ *   · 游戏结束 → 自动回房间并弹提示
+ */
+function beginSpectate(msg) {
+  const cached = net.getRoomCache(currentRoomId);
+  const room = {
+    id: currentRoomId,
+    map: msg.map || (cached && cached.map) || 'random',
+    players: cached ? cached.players : []
+  };
+
+  state.onlineMode = true;
+  state.onlineRole = 'spectator';
+  state.spectating = true;
+  state.spectateIdx = 0;
+  state.onlineEscapes = (msg.players || []).filter((p) => p.seat === 'escape').length || 1;
+  state.result = null;
+  state.loseReason = null;
+
+  // 地图 / 天气跟所有人一致
+  const mapEl = document.getElementById('mapPick');
+  if (mapEl && room.map) mapEl.value = room.map;
+  setGoldenIndex(Number.isInteger(msg.goldenIndex) ? msg.goldenIndex : -1);
+
+  applyPerksToConfig();
+  resetGame(true);
+
+  // 自己两个模型都不可见（不参战）
+  if (player) player.visible = false;
+  if (enemy) enemy.visible = false;
+  spawnEscapeClones(0);
+
+  // 观战时完全冻结输入，只保留左键切视角和 R 暂停
+  input.frozen = false;          // R 键要能用
+  input.remoteFrozen = true;
+
+  document.body.dataset.online = '1';
+  document.body.dataset.role = 'spectator';
+  setMode('playing');
+  console.log('[联机] 进入观战模式');
+}
+
 function beginOnlineMatch(isHunter, escapes, room, list) {
   pendingOnline = null;
   try {
@@ -1664,8 +1776,11 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
 
   // [联机] 只有"逃脱者"阵营活满时长才算胜利；
   //   追捕者视角也跑同一个计时器，不能让他跟着一起赢。
-  const escapeSide = !state.onlineMode || state.onlineRole === 'escape';
-  if (escapeSide && state.survivedSec >= CONFIG.game.surviveTargetSec) {
+  const escapeSide = (!state.onlineMode
+    || (state.onlineRole === 'escape' && !state.spectating));
+  // ⚠️ 观战者不参与胜负判定；这里不能 return（会中断整个 updateWorld）
+  if (escapeSide && !state.spectating
+      && state.survivedSec >= CONFIG.game.surviveTargetSec) {
     state.survivedSec = CONFIG.game.surviveTargetSec;
     setMode('gameover', 'win');
     // 通知追捕者：他输了
@@ -1806,7 +1921,7 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
   }
 
   // ---- [联机·网络] 上报自己 / 应用远端 ----
-  if (state.onlineMode && net.isLobbyConnected()) {
+  if (state.onlineMode && !state.spectating && net.isLobbyConnected()) {
     // 上报（按 sendHz 限频）
     state.netSendAcc += dt;
     const interval = 1 / ((CONFIG.net && CONFIG.net.sendHz) || 20);
@@ -1910,7 +2025,8 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
     // [联机] 角色间碰撞：不能穿进对方身体里
     //   · 只推自己（远端位置是网络来的，推它会抖）
     //   · 半径取两人身体半径之和
-    if (state.onlineMode && state.mode === 'playing' && player && enemy) {
+    if (state.onlineMode && (state.mode === 'playing' || state.mode === 'paused')
+        && player && enemy) {
       const R = CONFIG.online.characterRadius || 0.42;
       const mind = R * 2;
       // 只推**自己操控**的那个（远端位置来自网络，推它会抖）
@@ -1928,7 +2044,8 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
     }
 
     // [联机] 追捕者抓捕判定：靠近任意远端逃脱者就算抓住
-    if (state.onlineMode && state.onlineRole === 'hunter' && enemy && state.mode === 'playing') {
+    if (state.onlineMode && state.onlineRole === 'hunter' && enemy
+        && (state.mode === 'playing' || state.mode === 'paused')) {
       const R = CONFIG.collision.catchDistance || 1.5;
       const now = performance.now();
       // ① 开局保护期：出生点可能贴得很近，前 2.5 秒不判抓
@@ -2206,6 +2323,21 @@ function animate() {
 
   // R 键：游玩中 → 暂停，暂停中 → 继续。其他状态不响应。
   if (consumePauseToggle()) {
+    // [联机] 观战时 R = 弹出「退出观战 / 继续观战」
+    if (state.onlineMode && state.spectating) {
+      if (document.pointerLockElement) document.exitPointerLock();
+      showConfirm('观战暂停',
+        '要退出观战回到大厅吗？点「取消」继续观战。',
+        () => {
+          state.spectating = false;
+          leaveRoomFromSpectate();
+        },
+        () => {
+          // 继续观战：重新锁鼠标
+          renderer.domElement.requestPointerLock?.();
+        });
+      return;
+    }
     if (state.mode === 'playing') setMode('paused');
     else if (state.mode === 'paused') setMode('playing');
   }
@@ -2364,6 +2496,11 @@ function animate() {
   // [联机] 追捕者是玩家操控，不走 updateEnemy —— 冻结 / 减速计时器要手动推进，
   //   否则被冻住永远是蓝的、被减速永远回不来。
   if (state.onlineMode && enemy) tickEnemyTimers(dt, enemy);
+
+  // [联机] 观战：相机跟着目标，左键切换
+  if (state.onlineMode && state.spectating) {
+    updateSpectateCamera(dt);
+  }
 
   // [联机] 被时停 / 冰冻控制：递减计时，期间封锁输入
   if (state.onlineMode) {
@@ -2593,6 +2730,11 @@ async function initGame() {
       // [改] 右键自动锁定已取消：追捕者的落雷/小雷只能左键瞄准释放
     });
 
+    // [联机] 观战：左键切换视角
+    window.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && state.spectating) input.mouseLeftClicked = true;
+    });
+
     // 右键菜单在游戏里要屏蔽，否则右键会弹出浏览器菜单
     renderer.domElement.addEventListener('contextmenu', (e) => {
       if (state.onlineMode) e.preventDefault();
@@ -2753,6 +2895,48 @@ async function initGame() {
               renderRoom(room);
               setMode('room');
             },
+            matchEnded: () => {
+              // [联机] 这一局结束了：观战者回房间，并弹卡告知
+              if (!state.spectating) return;
+              console.log('[联机] 观战：本局结束，回房间');
+              state.spectating = false;
+              state.onlineMode = false;
+              input.remoteFrozen = false;
+              input.frozen = false;
+              if (player) player.visible = true;
+              if (enemy) enemy.visible = true;
+              clearEscapeClones();
+              disposeRemoteAvatars();
+              clearFrostOverlay();
+              if (document.pointerLockElement) document.exitPointerLock();
+              document.body.removeAttribute('data-online');
+              document.body.removeAttribute('data-role');
+              resetGame();
+              const rm = currentRoomId
+                ? (net.isLobbyConnected() ? net.getRoomCache(currentRoomId) : getRoom(currentRoomId))
+                : null;
+              if (rm) {
+                renderRoom(rm);
+                setMode('room');
+              } else {
+                setMode('lobby');
+              }
+              if (net.isLobbyConnected()) net.backToRoomReq();
+              showNotice('游戏结束', '本局已经结束，可以等房主开始下一局');
+            },
+            peerLeave: (m) => {
+              // [联机] 对手掉线 / 离开 → 我正在玩的话判我胜利，别让我对着空气打
+              if (state.mode !== 'playing' && state.mode !== 'paused') return;
+              console.log('[联机] 对手断开', m.id?.slice(0, 6));
+              // 只有"阵容里没人了"才算对手掉线（观战者离开不影响）
+              const stillThere = [...net.getPeers().values()]
+                .some((q) => q.seat === 'hunter' || q.seat === 'escape');
+              if (stillThere) return;
+              state.result = 'win';
+              state.loseReason = null;
+              setMode('gameover', 'win');
+              showNotice('对手已断开', '对方离开了本局，你获得胜利');
+            },
             surrender: (m) => {
               // 对方投降 → 我直接胜利
               if (state.mode !== 'playing') return;
@@ -2789,8 +2973,9 @@ async function initGame() {
                 console.log('[联机] 收到 caught 消息｜targetId', m.data.targetId,
                   '｜我', net.getLobbySelfId(), '｜mode', state.mode);
                 // 追捕者抓住了我（当前 1v1，逃脱者只有一个；targetId 不匹配也认）
-                if (state.mode === 'playing' && state.onlineRole !== 'hunter') {
-                  console.log('[联机] 被追捕者抓住了');
+                if ((state.mode === 'playing' || state.mode === 'paused')
+                    && state.onlineRole !== 'hunter') {
+                  console.log('[联机] 被追捕者抓住了（当前 mode', state.mode, '）');
                   state.loseReason = 'caught';
                   state.result = 'lose';
                   setMode('gameover', 'lose');
@@ -2853,6 +3038,11 @@ async function initGame() {
               console.log('[联机] 进入准备阶段');
             },
             startGame: (msg) => {
+              // [联机] 预备区的人：不参战，进游戏后观战
+              if (msg.spectator) {
+                beginSpectate(msg);
+                return;
+              }
               // 服务端判定全员就绪 → 大家一起开局
               const me = (msg.players || []).find((p) => p.id === net.getLobbySelfId())
                 || (msg.players || []).find((p) => !p.isSelf && p.seat === state.onlineRole);
@@ -3069,6 +3259,9 @@ async function initGame() {
         }, SWAP_TIMEOUT_MS);
       },
       addBots: () => {
+        // [禁] 1v1 模式不需要 AI 占位（会卡在阵容校验里）
+        showNotice('暂不支持', '当前模式不需要添加 AI，请让对手坐到逃脱者或追捕者位置');
+        return;
         if (net.isLobbyConnected()) { net.addBotsReq(4); return; }
         if (!currentRoomId) return;
         const r = addBotsToEscape(currentRoomId, 4);

@@ -133,7 +133,10 @@ function maybeStart(room) {
   if (!fighters.every((p) => p.ready)) return;
 
   room.started = true;
-  for (const p of room.players) p.inGame = true;   // 每个人都在"游戏内"，回房间才清
+  // 只有真正下场的人算"在游戏中"；预备区观战的人不阻塞下一局
+  for (const p of room.players) {
+    p.inGame = (p.seat === 'hunter' || p.seat === 'escape');
+  }
 
   // 「随机」在开局这一刻定下来，所有人都用同一张图/同一种天气
   const fixedMap = (room.map && room.map !== 'random')
@@ -141,20 +144,24 @@ function maybeStart(room) {
     : WEATHER_MAPS[(Math.random() * WEATHER_MAPS.length) | 0];
   room.map = fixedMap;
 
-  const msg = JSON.stringify({
+  const base = {
     t: 'startGame',
     roomId: room.id,
     map: fixedMap,
     mode: room.mode,
-    seed: Date.now() & 0xffff,   // 暂时给出，后续用来同步障碍物/蜜瓜
-    goldenIndex: (Math.random() * 8) | 0,   // 哪个蜜瓜发金光（8 = CONFIG.item.count）
+    seed: Date.now() & 0xffff,
+    goldenIndex: (Math.random() * 8) | 0,
     players: fighters.map((p) => ({ id: p.id, name: p.name, seat: p.seat, skill: p.skill }))
-  });
+  };
+
+  // 每人单独发：预备区的人标记观战，让他们进游戏后只看不打
   for (const ws of allClients) {
-    if (ws.lobbyRoomId !== room.id) continue;
-    if (ws.readyState === 1) {
-      try { ws.send(msg); } catch { /* 忽略 */ }
-    }
+    if (ws.lobbyRoomId !== room.id || ws.readyState !== 1) continue;
+    const me = room.players.find((p) => p.id === ws.cid);
+    const spectator = !me || (me.seat !== 'hunter' && me.seat !== 'escape');
+    try {
+      ws.send(JSON.stringify({ ...base, spectator }));
+    } catch { /* 忽略 */ }
   }
   console.log(`[房间 ${room.id}] 全员就绪 → 开始游戏｜地图 ${fixedMap}`);
 }
@@ -293,6 +300,10 @@ wss.on('connection', (ws) => {
     }
 
     if (m.t === 'addBots') {
+      // [禁] 只支持真人 1v1，不提供 AI 占位
+      send(ws, { t: 'error', msg: '当前模式不支持添加 AI' });
+      return;
+
       const room = lobbyRooms.get(ws.lobbyRoomId);
       if (!room) return;
       const escNow = room.players.filter((p) => p.seat === 'escape').length;
@@ -338,7 +349,13 @@ wss.on('connection', (ws) => {
       // 所有人都回房间了 → 这一局正式结束，可以再开始
       if (room.players.every((p) => !p.inGame)) {
         room.started = false;
+        room.surrenderBy = null;
         console.log(`[房间 ${room.id}] 全员已回房间，可以重新开始`);
+        // 通知观战者：这局结束了，回房间
+        for (const c of allClients) {
+          if (c.lobbyRoomId !== room.id || c.readyState !== 1) continue;
+          try { c.send(JSON.stringify({ t: 'matchEnded' })); } catch { /* 忽略 */ }
+        }
       }
       broadcastRoom(room.id);
       pushRooms();

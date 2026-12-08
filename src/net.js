@@ -169,6 +169,11 @@ export function connectLobby(url, cb = {}) {
         return;
       }
 
+      if (m.t === 'matchEnded') {
+        if (lobbyListeners.matchEnded) lobbyListeners.matchEnded(m);
+        return;
+      }
+
       if (m.t === 'peerLeave') {
         lobbyPeers.delete(m.id);
         if (lobbyListeners.peerLeave) lobbyListeners.peerLeave(m);
@@ -353,6 +358,11 @@ export function connect(rid, name, role, cb = {}) {
 
       if (m.t === 'surrender') {
         if (lobbyListeners.surrender) lobbyListeners.surrender(m);
+        return;
+      }
+
+      if (m.t === 'matchEnded') {
+        if (lobbyListeners.matchEnded) lobbyListeners.matchEnded(m);
         return;
       }
 
