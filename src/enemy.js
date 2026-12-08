@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { CONFIG } from './config.js';
+import { findHeadBone } from './player.js';
 import { loadOrFallback } from './loaders.js';
 import { clampToMap } from './world.js';
 import { heightAt } from './terrain.js';
@@ -18,7 +19,7 @@ export async function createEnemy() {
   //   浏览器会把第一次拿到的 glb 缓存住 —— 换了模型文件却还是播旧数据（没动画）。
   //   改模型后把 v 加 1，强制重新下载。和 config 里 collisionVersion 是同一个道理。
   const model = await loadOrFallback(
-    '/models/enemy.glb?v=10',
+    '/models/enemy.glb?v=12',
     CONFIG.enemy.fallbackBodyColor,
     CONFIG.enemy.fallbackHeadColor,
     CONFIG.game.enemyName
@@ -48,19 +49,80 @@ export async function createEnemy() {
   const A = CONFIG.enemy.anim || {};
   const clips = model.userData.animations || [];
   if (A.enabled !== false && clips.length) {
-    const clip = A.name ? clips.find((c) => c.name === A.name) : clips[0];
-    if (clip) {
-      const mixer = new THREE.AnimationMixer(model);
-      const action = mixer.clipAction(clip);
-      action.setLoop(THREE.LoopRepeat, Infinity);
-      action.setEffectiveTimeScale(A.speed ?? 1);
-      action.setEffectiveWeight(1);
-      action.fadeIn(A.fadeSec ?? 0.2).play();
-      enemy.userData.mixer = mixer;
-      enemy.userData.animClipName = clip.name;
-      console.log(`✅ 敌人动画：「${clip.name}」${clip.duration.toFixed(2)}s，循环中`);
+    const mixer = new THREE.AnimationMixer(model);
+
+    // 跑步：优先用配置里指定的名字，其次找 run，最后退回第一个
+    const runClip = (A.name && clips.find((c) => c.name === A.name))
+      || clips.find((c) => c.name === 'run')
+      || clips[0];
+
+    // 待机：daiji（日语"待机"）。blend 里只有 1 帧，播出来就是一个静止姿势。
+    const idleClip = clips.find((c) => c.name === 'daiji')
+      || clips.find((c) => /idle|stand|zhanli/i.test(c.name))
+      || null;
+
+    const runAction = mixer.clipAction(runClip);
+    runAction.setLoop(THREE.LoopRepeat, Infinity);
+    runAction.setEffectiveTimeScale(A.speed ?? 1);
+    runAction.setEffectiveWeight(1);
+    runAction.fadeIn(A.fadeSec ?? 0.2).play();
+
+    enemy.userData.mixer = mixer;
+    enemy.userData.animClipName = runClip.name;
+    enemy.userData.mainAction = runAction;   // 单机 AI / 联机移动用的动作
+    // [联机] 远端要克隆月城柳并自己建 mixer，必须能拿到 clip 列表
+    //   （player.js 早就存了 userData.animations，enemy 这边漏了 → 远端追捕者没动画）
+    enemy.userData.animations = clips;
+
+    if (idleClip) {
+      const idleAction = mixer.clipAction(idleClip);
+      idleAction.setLoop(THREE.LoopRepeat, Infinity);
+      idleAction.setEffectiveTimeScale(1);
+      idleAction.setEffectiveWeight(0);   // 先待命，联机停下时切过来
+      idleAction.enabled = false;
+      enemy.userData.idleAction = idleAction;
+      enemy.userData.idleClipName = idleClip.name;
     }
+
+    console.log(`✅ 敌人动画：跑步「${runClip.name}」${runClip.duration.toFixed(2)}s` +
+      (idleClip ? ` ｜ 待机「${idleClip.name}」${idleClip.duration.toFixed(2)}s` : ' ｜ 无待机'));
   }
+
+  // ---- 供"月城柳第一人称视角"使用 ----
+  //   和玩家那边保持一致：记下头骨 + 模型总高，camera.js 的固定模式靠这两样定位眼睛。
+  // 诊断：打印实际加载到的骨骼名（model 是 gltf.scene，节点名可能被 GLTFLoader 处理过）
+  {
+    const names = [];
+    model.traverse((o) => { if (o.name) names.push(o.name); });
+    const hit = names.filter((n) => /頭|首|head|spine/i.test(n));
+    console.log(`[敌人] 节点总数 ${names.length}；头部相关命名：`, hit.length ? hit.join(', ') : '(没找到)');
+    if (names.length <= 60) console.log('[敌人] 全部节点名：', names.join(', '));
+  }
+
+  const headBone = findHeadBone(model);
+  enemy.userData.headBone = headBone;
+
+  const bbox = new THREE.Box3().setFromObject(model);
+  const size = new THREE.Vector3();
+  bbox.getSize(size);
+  enemy.userData.height = size.y || 1.6;
+  enemy.userData.modelBaseY = bbox.min.y;
+
+  // 眼睛在头骨上方多少米（和玩家同一个换算思路，但敌人模型尺寸不同，按高度比例取）
+  if (headBone) {
+    enemy.userData.headBaseRotX = headBone.rotation.x;   // 俯仰基线（联机模式叠加鼠标 pitch）
+    const hp = new THREE.Vector3();
+    headBone.getWorldPosition(hp);
+    // 眼睛相对头骨的偏移：
+    //   MMD 的「頭」骨骼就在头部中心，眼睛高度基本重合 → 偏移取 0
+    //   （之前按模型总高 × 0.055 算，会往上飘一点，画面偏俯视）
+    enemy.userData.headToEyeY = 0;
+    console.log(`[敌人] 头骨已找到，模型高 ${enemy.userData.height.toFixed(2)} 米`);
+  } else {
+    console.warn('[敌人] 没找到头骨，第一人称视角会退回固定高度');
+  }
+  console.log(`[敌人] 包围盒尺寸 ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)} 米；` +
+    `min.y=${bbox.min.y.toFixed(2)}`);
 
   return enemy;
 }
@@ -80,6 +142,27 @@ export function resetEnemy(enemy) {
   resetEnemyPath();
   // [新] 动画也回到起点，免得新一局接着播上一局停在一半的步态
   if (enemy.userData.mixer) enemy.userData.mixer.setTime(0);
+  // ⚠️ 联机模式里"站着不跑"会把这支动作 paused = true（定格不动）。
+  //    如果不清掉，切回单机后动画一直停着 —— 表现为"月城柳不跑了"。
+  const _ma = enemy.userData.mainAction;
+  if (_ma) {
+    _ma.paused = false;
+    _ma.enabled = true;
+    _ma.timeScale = CONFIG.enemy.anim && CONFIG.enemy.anim.speed ? CONFIG.enemy.anim.speed : 1;
+    _ma.setEffectiveWeight(1);
+  }
+  // 待机动作回待命（联机停下时会切过去，切回单机必须关掉，否则和跑步动作混合）
+  const _idle = enemy.userData.idleAction;
+  if (_idle) {
+    _idle.enabled = false;
+    _idle.setEffectiveWeight(0);
+    _idle.time = 0;
+  }
+  // 头部俯仰也归零（联机里被鼠标写过的角度不该带到单机）
+  if (enemy.userData.headBone) {
+    enemy.userData.headBone.rotation.x = enemy.userData.headBaseRotX ?? 0;
+  }
+  enemy.userData.appliedHeadPitch = 0;   // 联机的鼠标俯仰叠加量也要清
   clampToMap(enemy.position);
 }
 

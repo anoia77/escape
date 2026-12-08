@@ -93,9 +93,18 @@ function updateGoldenPulse(timeSec) {
   });
 }
 
-/** 本次刷新里随机挑一个蜜瓜发金光（开局的第一次也算） */
+// 联机：金色蜜瓜索引由服务端下发，保证所有人看到同一个在发光
+let forcedGoldenIndex = -1;
+
+/** 外部指定金色索引（联机用；-1 = 恢复随机） */
+export function setGoldenIndex(idx) {
+  forcedGoldenIndex = Number.isInteger(idx) ? idx : -1;
+}
+
+/** 本次刷新里挑一个蜜瓜发金光（开局第一次也算） */
 function pickGoldenIndex(count) {
   if (count <= 0) return -1;
+  if (forcedGoldenIndex >= 0) return forcedGoldenIndex % count;
   return Math.floor(Math.random() * count) % count;
 }
 
@@ -228,6 +237,7 @@ export function refreshItems(scene) {
 export function updateItems(dt, scene, playerPosition, frozen = false) {
   let picked = 0;
   let pickedGolden = 0;
+  const pickedPositions = [];   // [联机] 拾取位置，用于广播
   if (!frozen) {
     elapsedSec += dt;
     updateGoldenPulse(elapsedSec);
@@ -253,10 +263,24 @@ export function updateItems(dt, scene, playerPosition, frozen = false) {
       // 只有"发金光"的那个才算进图标计数（需求：只有捡到金蜜瓜才 +1）
       if (item.userData.golden) pickedGolden++;
       picked++;
+      pickedPositions.push({ x: item.position.x, z: item.position.z });
     }
   }
 
-  return { picked, pickedGolden };
+  return { picked, pickedGolden, pickedPositions };
+}
+
+/** [联机] 远端拾取了某个蜜瓜 —— 按位置找到并移除（位置是固定点，比索引稳） */
+export function removeItemAt(x, z, scene) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (Math.abs(it.position.x - x) > 0.5 || Math.abs(it.position.z - z) > 0.5) continue;
+    scene.remove(it);
+    items.splice(i, 1);
+    if (it === goldenItem) goldenItem = null;
+    return true;
+  }
+  return false;
 }
 
 /** 调试/测试用：全部道具的位置快照（只读副本） */

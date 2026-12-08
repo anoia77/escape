@@ -256,7 +256,11 @@ export function resetEnemyBuff() {
  * @param {THREE.Scene} scene
  * @param {(mul:number, sec:number)=>void} onHit 命中回调（给玩家挂减速）
  */
-export function updateEnemyBuff(dt, enemy, player, scene, onHit) {
+/**
+ * @param {boolean} auto 是否允许冷却好了自动发射。
+ *   单机 true（困难模式自动电弧）；联机 false —— 只由玩家按 C 手动释放。
+ */
+export function updateEnemyBuff(dt, enemy, player, scene, onHit, auto = true) {
   if (!enemy || enemy.userData.buffId !== 'arc') return;
 
   const A = CONFIG.enemyBuff.arc;
@@ -266,6 +270,7 @@ export function updateEnemyBuff(dt, enemy, player, scene, onHit) {
 
   switch (arc.phase) {
     case 'idle': {
+      if (!auto) break;               // 手动模式：永远不自动起手
       if (arc.cooldown > 0) break;
       // 朝玩家的水平方向发射
       _v.subVectors(player.position, enemy.position);
@@ -344,6 +349,41 @@ export function updateEnemyBuff(dt, enemy, player, scene, onHit) {
       arc.phase = 'idle';
       break;
   }
+}
+
+/**
+ * [联机] 手动释放电弧：朝 `dir` 方向立刻起手（跳过冷却检查）。
+ * @param {THREE.Object3D} enemy 施法者（月城柳）
+ * @param {THREE.Vector3} dir 水平方向（会被归一化，y 分量忽略）
+ * @param {THREE.Scene} scene
+ * @returns {boolean} 是否成功（正在释放中返回 false）
+ */
+export function forceArc(enemy, dir, scene) {
+  if (!enemy || !scene) return false;
+  if (arc.phase !== 'idle') return false;
+  if (!dir || (Math.abs(dir.x) < 1e-5 && Math.abs(dir.z) < 1e-5)) return false;
+
+  const A = CONFIG.enemyBuff.arc;
+
+  _v.set(dir.x, 0, dir.z).normalize();
+  arc.origin.copy(enemy.position);
+  arc.origin.y = 0;
+  arc.dir.copy(_v);
+  arc.traveled = 0;
+  arc.hit = false;
+  arc.timer = A.telegraphSec;
+  arc.phase = 'telegraph';
+
+  ensureMeshes(scene);
+  arc.group.visible = true;
+  placeStrip(arc.telegraphMesh, arc.origin, arc.dir, 0, A.range);
+  arc.telegraphMesh.material.opacity = A.telegraphAlpha;
+  arc.boltMesh.visible = false;
+  arc.boltLines.forEach((l) => (l.visible = false));
+
+  arc.cooldown = 0;
+  console.log('[联机] 月城柳释放电弧');
+  return true;
 }
 
 /** 调试/UI 用：当前电弧处于什么阶段 */

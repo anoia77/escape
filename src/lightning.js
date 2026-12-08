@@ -350,10 +350,17 @@ function computeTarget(ctx) {
   target.set(p.x, 0, p.z);
 }
 
-function enterWarn(ctx) {
+function enterWarn(ctx, forcedX, forcedZ, withSecondary = true) {
   phase = 'warn';
   phaseTime = 0;
-  computeTarget(ctx);
+
+  if (typeof forcedX === 'number' && typeof forcedZ === 'number') {
+    // 指定落点（联机里玩家用鼠标选的位置）
+    const p = clampTarget(forcedX, forcedZ);
+    target.set(p.x, 0, p.z);
+  } else {
+    computeTarget(ctx);
+  }
 
   // 预警圈、地面填充、闪电都贴在**落点处的地形高度**上（有起伏之后不能再用固定的 0）
   const gy = groundSurfaceY(target.x, target.z);   // 暴雪时 = 雪面
@@ -368,7 +375,8 @@ function enterWarn(ctx) {
   activeBolt.holder.rotation.y = Math.random() * Math.PI * 2;
 
   // 排上侧雷：主雷起手后 delaySec 秒开始，左右各 pairs 次、间隔 pairIntervalSec
-  scheduleSecondary();
+  //   联机里大雷由玩家自己选点释放，节奏由玩家控制 —— 不再自动跟两组小雷
+  if (withSecondary) scheduleSecondary();
 }
 
 // ===================== 侧雷 =====================
@@ -643,7 +651,12 @@ export function tickLightningCooldown(dt) {
   cycleTimer += dt;     // ← 关键：冷却继续累积
 }
 
-export function updateLightning(dt, ctx) {
+/**
+ * @param {boolean} auto 是否允许到点自动落雷。
+ *   单机 true（原行为）；联机 false —— 落雷只由玩家按 E + 鼠标手动触发，
+ *   但状态机（预警→劈下→消散）仍要照常推进，否则一次释放就卡在某一阶段。
+ */
+export function updateLightning(dt, ctx, auto = true) {
   if (!built) return;
 
   gameClock += dt;
@@ -655,10 +668,12 @@ export function updateLightning(dt, ctx) {
   // 所以 warning / strike / fade 这三段动画期间**不计时**。
   // （原设计是"始终推进 = 起手到起手恒为 intervalSec"，和需求相反，已改。）
   if (phase === 'idle') {
-    cycleTimer += dt;
-    if (cycleTimer >= L.intervalSec) {
-      cycleTimer = 0;                // 起手即归零，本次释放结束后从头计
-      enterWarn(ctx);
+    if (auto) {
+      cycleTimer += dt;
+      if (cycleTimer >= L.intervalSec) {
+        cycleTimer = 0;              // 起手即归零，本次释放结束后从头计
+        enterWarn(ctx);
+      }
     }
     return;
   }
@@ -730,6 +745,49 @@ export function forceCast(ctx) {
   if (!built || phase !== 'idle') return false;
   cycleTimer = 0;          // 手动触发时把周期也归零，免得紧接着又自动来一次
   enterWarn(ctx);
+  return true;
+}
+
+/**
+ * 在**指定位置**立刻触发一次主雷（联机模式：玩家用鼠标选落点）。
+ * @param {object} ctx
+ * @param {number} x
+ * @param {number} z
+ * @returns {boolean} 是否成功起手（正在落雷中会返回 false）
+ */
+export function forceCastAt(ctx, x, z, withSecondary = true) {
+  if (!built || phase !== 'idle') return false;
+  cycleTimer = 0;
+  enterWarn(ctx, x, z, withSecondary);
+  return true;
+}
+
+/**
+ * [联机] 在指定位置放**一颗小雷**（侧雷系统里的单个槽位）。
+ *   和大雷一样走 warn → strike → fade 三段，但只放一个、落点由玩家指定。
+ * @returns {boolean} 是否有空闲槽位（槽位都在忙时返回 false）
+ */
+export function forceSmallAt(ctx, x, z) {
+  if (!built || !smallKits.length) return false;
+
+  const kit = smallKits.find((k) => k.phase === 'idle');
+  if (!kit) return false;
+
+  const p = clampTarget(x, z);
+  kit.target.set(p.x, 0, p.z);
+  kit.phase = 'warn';
+  kit.phaseTime = 0;
+
+  const gy = groundSurfaceY(p.x, p.z);
+  kit.ring.position.set(p.x, gy + 0.03, p.z);
+  kit.disc.position.set(p.x, gy + 0.03, p.z);
+  kit.ring.visible = true;
+  kit.disc.visible = true;
+
+  kit.activeBolt = kit.bolts[(Math.random() * kit.bolts.length) | 0];
+  kit.activeBolt.holder.position.set(p.x, gy, p.z);
+  kit.activeBolt.holder.rotation.y = Math.random() * Math.PI * 2;
+
   return true;
 }
 

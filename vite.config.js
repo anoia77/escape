@@ -1,4 +1,24 @@
 import { defineConfig } from 'vite';
+import { startServer } from './server/index.js';
+
+/**
+ * 把联机 WebSocket 服务嵌进 vite 开发服务器。
+ *
+ * 好处：`npm run dev` 一条命令就同时有前端 + 联机服务，
+ *      不再需要单独开一个终端跑 node server/index.js，
+ *      也就不会出现"那个窗口关了 → 大厅连不上"。
+ *
+ * ⚠️ 只在 dev 生效（build 出来的静态包不带服务端）。
+ */
+function onlineServerPlugin() {
+  return {
+    name: 'online-ws-server',
+    apply: 'serve',
+    configureServer() {
+      startServer(8081);
+    }
+  };
+}
 
 /**
  * 构建配置。
@@ -15,6 +35,7 @@ import { defineConfig } from 'vite';
  * 也就是发版后老用户只需重下 ~9 kB，而不是 167 kB。
  */
 export default defineConfig({
+  plugins: [onlineServerPlugin()],
   build: {
     rolldownOptions: {
       output: {

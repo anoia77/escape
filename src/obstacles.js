@@ -240,6 +240,10 @@ function getGeometryAndMaterial() {
   return { GEO, MAT };
 }
 
+// [联机] 障碍物被撞碎时通知外部（别人那边也要碎）
+let onObstacleBreak = null;
+export function setObstacleBreakHandler(fn) { onObstacleBreak = fn; }
+
 /** @type {{ mesh: THREE.Mesh, x: number, z: number, respawn: number }[]} */
 let obstacles = [];
 
@@ -438,6 +442,17 @@ function removeTempObstacle(idx) {
 let sceneForFx = null;
 
 /** 重开一局：全部恢复可见，并**重新随机位置** */
+/** [联机] 远端撞碎了某个障碍物 —— 按位置找出来碎掉（不广播） */
+export function breakObstacleAt(x, z) {
+  for (const o of obstacles) {
+    if (o.respawn > 0) continue;
+    if (Math.abs(o.x - x) > 0.5 || Math.abs(o.z - z) > 0.5) continue;
+    breakObstacle(o, true);
+    return true;
+  }
+  return false;
+}
+
 export function resetObstacles(scene) {
   initObstacles(scene);
 }
@@ -479,8 +494,12 @@ export function updateObstacles(dt) {
   }
 }
 
-function breakObstacle(o) {
+function breakObstacle(o, fromRemote = false) {
   o.mesh.visible = false;
+  // 本地撞碎 → 广播；远端触发的不要再发回去（避免回环）
+  if (!fromRemote && onObstacleBreak && o.ttl == null) {
+    onObstacleBreak({ x: o.x, z: o.z });
+  }
   if (o.ttl != null) {
     // ⚠️ 技能障碍物**不重生** —— 它有自己的 ttl（7 秒后彻底消失）。
     //   如果这里也设 respawn=4，它会在 6 秒时"活过来"一次，很违和。

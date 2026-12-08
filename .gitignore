@@ -42,3 +42,10 @@ public/models/map.original.glb
 
 # Local Netlify folder
 .netlify
+
+# 模型备份文件
+*.bak_*
+
+# 临时测试脚本
+_*.mjs
+_*.png

@@ -196,15 +196,30 @@ function addSlide(player, dt, out) {
  *
  * ⚠️ 找不到就返回 null，调用处必须判空 —— 换个模型不该让游戏抛错。
  */
-function findHeadBone(root) {
-  let exact = null;
-  root.traverse((o) => {
-    if (exact) return;
-    const n = o.name || '';
-    // three 的 GLTFLoader 会把节点名里的 . 删掉 ⇒ 实际是 spine006
-    if (n === 'spine.006' || n === 'spine006' || n === 'Head') exact = o;
-  });
-  return exact;
+export function findHeadBone(root) {
+  // 分两轮找，优先级高的命名先匹配 —— 避免遍历顺序随机导致拿到脖子而不是头。
+  //
+  //   第 1 轮：常见英文命名（星见雅这类 VRM/glTF 模型）
+  //     · spine.006 / spine006（GLTFLoader 会删掉节点名里的点）
+  //     · Head
+  //   第 2 轮：MMD 日文命名（月城柳这类从 MMD 转出来的模型）
+  //     · 頭 = 头
+  //     · 首 = 脖子（头的下一级，兜底用）
+  const passes = [
+    ['spine006', 'spine.006', 'Head', 'head'],
+    ['頭', '首']
+  ];
+
+  for (const names of passes) {
+    let hit = null;
+    root.traverse((o) => {
+      if (hit) return;
+      const n = o.name || '';
+      if (names.includes(n)) hit = o;
+    });
+    if (hit) return hit;
+  }
+  return null;
 }
 
 export async function createPlayer() {
@@ -240,6 +255,7 @@ export async function createPlayer() {
 
   // ---- [新] 骨骼动画（站立 idle，glb 内建 action "zhanli" 1~17帧@24fps）----
   const _anims = (model.userData && model.userData.animations) || [];
+  player.userData.animations = _anims;   // 联机测试要克隆出多个星见雅，需要 clip 列表
   if (_anims.length) {
     const _mixer = new THREE.AnimationMixer(model);
     const _map = {};
@@ -335,14 +351,16 @@ export function resetPlayer(player) {
  * @param speed         当前速度（米/秒，已含加速）
  * @param yaw           视角偏航
  */
-export function updatePlayer(dt, player, moveDir, isMoving, speed, yaw) {
+export function updatePlayer(dt, player, moveDir, isMoving, speed, yaw, frozen = false) {
   const P = CONFIG.player;
 
   // ---- 起跳 ----
   // [新] 体力不够就跳不起来（长按也没用，会每帧检查）
   // ---- 起跳（分两段：蓄力 → 真正离地）----
   // ① 按空格：进入蓄力，扣体力，**但不离地**（角色在地面播 jumpStart）
-  if (input.keys['Space'] && player.userData.isGrounded
+  // frozen = true 时完全屏蔽玩家输入（联机测试里星见雅是静态占位：
+  //   她不跳、不冲刺、不滑铲，只播待机动画）
+  if (!frozen && input.keys['Space'] && player.userData.isGrounded
       && canJump() && player.userData.jumpChargeTimer <= 0) {
     consumeJump();
     player.userData.jumpChargeTimer = P.jumpStartSec ?? 0.21;
@@ -435,7 +453,10 @@ export function updatePlayer(dt, player, moveDir, isMoving, speed, yaw) {
   //      和 input.pitch（鼠标下移为负）**同号**，所以直接赋值就对。
   //   ⚠️ 系数 headFollowRatio 可调：1 = 完全跟随；调小则头转得比视线少（更含蓄）。
   const head = player.userData.headBone;
-  if (head) {
+  // [联机] frozen = 这个角色不接收任何输入（联机里星见雅是静态占位），
+  //   头部俯仰也要一起冻结 —— 否则镜头转一下她的头就跟着动。
+  //   单机永远传 false（默认值），行为完全不变。
+  if (head && !frozen) {
     const _pitch = input.pitch * (P.headFollowRatio ?? 1);
     // 有骨骼动画时用 +=（mixer 每帧先写基础姿态，叠加不会失控）；
     // 没动画时用 =（赋值防止累加失控）。
@@ -457,6 +478,14 @@ export function updatePlayer(dt, player, moveDir, isMoving, speed, yaw) {
 //   局部 Z = 世界 -Y（前方，即角色面朝方向）
 // ⇒ 低头 = 绕局部 X 轴转，轴对齐世界 X，方向正确。
 let _camBound = false;
+
+/** 把相机从头上摘下来（切到别的视角时用） */
+export function unbindCameraFromHead(camera) {
+  if (!_camBound) return;
+  if (camera && camera.parent) camera.removeFromParent();
+  _camBound = false;
+  console.log('[相机] 已解除头骨绑定');
+}
 
 export function bindCameraToHead(camera) {
   const player = playerRefForCam;

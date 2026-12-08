@@ -22,7 +22,12 @@ export const input = {
   lineToggleQueued: false,    // L 按下后置位，由主循环消费（显示/隐藏碰撞线）；当前被开关停用
   helpToggleQueued: false,    // Tab 按下后置位，由主循环消费（显示/隐藏左下角操作说明）
   extSkillQueued: false,      // [新] C 按下后置位，由主循环消费（额外主动技能）
-  extSkillCycleQueued: false, // [新] X 按下后置位（在多个技能间轮换）
+  smallSkillQueued: false,    // [联机] Q 按下后置位（小雷瞄准）
+  voteYesQueued: false,       // [联机] Y 投票投降
+  voteNoQueued: false,        // [联机] N 投票不投降
+  frozen: false,              // [联机] 暂停时冻结本地输入（世界仍在运行）
+  extSkillCycleQueued: false,
+  viewToggleQueued: false,   // 视角切换（V） // [新] X 按下后置位（在多个技能间轮换）
   melonShootQueued: false     // [新] F 按下后置位（集满蜜瓜后发射）
 };
 
@@ -32,6 +37,11 @@ let skipNextMove = false;
 
 export function initInput(domElement) {
   document.addEventListener('keydown', (e) => {
+    // [联机] 暂停中：只允许"恢复"和"打开暂停"这两个键，其余全部忽略
+    //   （否则按住 W 暂停，角色会继续往前走）
+    if (input.frozen && e.code !== CONFIG.game.pauseKey && e.code !== 'Escape') {
+      return;
+    }
     input.keys[e.code] = true;
 
     // [修] 长按按键会产生连续的 keydown（e.repeat = true）。
@@ -41,6 +51,9 @@ export function initInput(domElement) {
     if (e.code === CONFIG.game.pauseKey) input.pauseToggleQueued = true;
     // [新] C 键：使用额外主动技能（增益 7 / 9 / 10），先用最上面那个
     if (e.code === 'KeyC') input.extSkillQueued = true;
+    if (e.code === 'KeyQ') input.smallSkillQueued = true;   // [联机] 小雷瞄准
+    if (e.code === 'KeyY') input.voteYesQueued = true;     // [联机] 投票：投降
+    if (e.code === 'KeyN') input.voteNoQueued = true;      // [联机] 投票：不投降
     // [新] X 键：在多个额外技能之间轮换（当前选中的会发光）
     if (e.code === 'KeyX') input.extSkillCycleQueued = true;
     if (e.code === CONFIG.skill.key) input.skillQueued = true;
@@ -80,6 +93,7 @@ export function initInput(domElement) {
 
   document.addEventListener('mousemove', (e) => {
     if (!input.pointerLocked) return;
+    if (input.frozen) return;        // [联机] 暂停中：视角也不动
 
     if (skipNextMove) { skipNextMove = false; return; }
 
@@ -127,6 +141,20 @@ export function consumePauseToggle() {
 export function consumeSkill() {
   const queued = input.skillQueued;
   input.skillQueued = false;
+  return queued;
+}
+
+/** [联机] 取走投票按键 */
+export function consumeVote() {
+  if (input.voteYesQueued) { input.voteYesQueued = false; return 'yes'; }
+  if (input.voteNoQueued) { input.voteNoQueued = false; return 'no'; }
+  return null;
+}
+
+/** [联机] 取走"小雷瞄准"请求 */
+export function consumeSmallSkill() {
+  const queued = input.smallSkillQueued;
+  input.smallSkillQueued = false;
   return queued;
 }
 

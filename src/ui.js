@@ -54,8 +54,37 @@ export function setUIMode(mode, state) {
     // [改] 失败标题 `被 ${enemyName} 抓住了` → **「被抓住了」**（用户要求：去掉敌人名）。
     // ⚠️ "被闪电劈中了" 这条保留 —— 它和被抓住是两种不同的死法，
     //    用户只说了"改为被抓住了"，没要求合并这一支。
-    const loseTitle = state.loseReason === 'lightning' ? '被闪电劈中了' : '被抓住了';
+    // [联机] 追捕者投降 → 显示"游戏失败"（不是被抓住/被劈中）
+    const loseTitle = state.loseReason === 'surrender' ? '游戏失败'
+      : state.loseReason === 'lightning' ? '被闪电劈中了'
+        : '被抓住了';
     setText('gameoverTitle', win ? `${playerName} 成功逃脱` : loseTitle);
+
+    // 新纪录提示（按**当前难度**判断，不是全局纪录）
+    const rec = document.getElementById('gameoverRecord');
+    if (rec) {
+      const lr = state.lastRecord;
+      const parts = [];
+      if (lr && lr.isDiffBestTime) {
+        parts.push(`生存 <b>${(state.survivedSec || 0).toFixed(1)}</b> 秒`);
+      }
+      if (lr && lr.isDiffBestMelon && (state.melonCount || 0) > 0) {
+        parts.push(`收集 <b>${state.melonCount}</b> 个蜜瓜`);
+      }
+      // 两行：本局存活 / 本难度最高（数据全部来自当前存档，不会跨存档串）
+      const cur = state.survivedSec || 0;
+      const best = (lr && lr.diffBestTime) || cur;
+      const lines = [];
+
+      if (parts.length) lines.push(`<span class="rec-new">新纪录！${parts.join(' · ')}</span>`);
+      lines.push(
+        `<span class="rec-line">本局存活 <b>${cur.toFixed(1)}</b> 秒</span>` +
+        `<span class="rec-line">本难度最高 <b>${best.toFixed(1)}</b> 秒</span>`
+      );
+
+      rec.innerHTML = lines.join('');
+      rec.hidden = false;
+    }
     // [删] 副标题（"坚持了 X 秒 / 目标 300 秒"）按需求去掉了 ——
     //      结算界面只剩标题 + 两个按钮 —— 所以 surviveTargetSec 也不再需要解构。
     //      对应的 `<p id="gameoverDetail">` 已从 index.html 删除，
@@ -318,7 +347,60 @@ export function initUI(handlers) {
 
   _handlers = handlers;   // renderSlots 里绑改名输入框要用
 
+  // ---- 联机：地图 / 模式下拉 ----
+  const mapSel = document.getElementById('roomMapPick');
+  if (mapSel) {
+    mapSel.addEventListener('change', () => {
+      if (handlers.roomSettings) handlers.roomSettings({ map: mapSel.value });
+    });
+  }
+  const modeSel = document.getElementById('roomModePick');
+  if (modeSel) {
+    modeSel.addEventListener('change', () => {
+      if (handlers.roomSettings) handlers.roomSettings({ mode: modeSel.value });
+    });
+  }
+
+  // ---- 联机：搜索框只允许数字（粘贴也过滤）----
+  const searchInp = document.getElementById('roomSearchInput');
+  if (searchInp) {
+    searchInp.addEventListener('input', () => {
+      searchInp.value = searchInp.value.replace(/\D/g, '').slice(0, 6);
+    });
+  }
+
   overlay.addEventListener('click', (e) => {
+    // [新] 联机大厅：点房间进入
+    const roomItem = e.target.closest('.room-item[data-room]');
+    if (roomItem) {
+      roomItem.blur();
+      if (handlers.enterRoom) handlers.enterRoom(roomItem.dataset.room);
+      return;
+    }
+
+    // 房间内：申请换位
+    const swapBtn = e.target.closest('[data-swap]');
+    if (swapBtn) {
+      swapBtn.blur();
+      if (handlers.requestSwap) handlers.requestSwap(swapBtn.dataset.swap);
+      return;
+    }
+
+    // 房间内：改名（只有自己的框有这个按钮）
+    const renSelf = e.target.closest('[data-rename-self]');   // ⚠️ dataset.renameSelf → data-rename-self
+    if (renSelf) {
+      renSelf.blur();
+      if (handlers.renameSelf) handlers.renameSelf();
+      return;
+    }
+
+    // 房间内：点空座位 = 自己坐过去
+    const emptySlot = e.target.closest('.seat-slot.is-empty[data-seat]');
+    if (emptySlot) {
+      if (handlers.pickSeat) handlers.pickSeat(emptySlot.dataset.seat);
+      return;
+    }
+
     // [新] 升级界面的购买按钮
     const buy = e.target.closest('[data-buy]');
     if (buy) {
@@ -986,13 +1068,68 @@ function _confirmOpen(title, sub, buttonsHtml, onPick) {
 /**
  * 双按钮确认（是 / 否）
  */
-export function showConfirm(title, sub, onYes) {
+export function showConfirm(title, sub, onYes, onNo) {
   _confirmOpen(
     title, sub,
     '<button type="button" class="ghost" data-confirm="no">否</button>' +
     '<button type="button" class="danger" data-confirm="yes">是</button>',
-    (v) => { if (v === 'yes' && onYes) onYes(); }
+    (v) => {
+      if (v === 'yes' && onYes) onYes();
+      else if (v === 'no' && onNo) onNo();
+    }
   );
+}
+
+/**
+ * 文本输入卡片（改名用，替代原生 prompt）
+ * @param {string} title
+ * @param {string} defaultValue
+ * @param {number} maxLen 最多字符数
+ * @param {Function} onOk (value) => void
+ */
+export function showPrompt(title, defaultValue, maxLen, onOk) {
+  const mask = document.getElementById('confirmMask');
+  if (!mask) return;
+
+  document.getElementById('confirmTitle').textContent = title;
+  document.getElementById('confirmSub').textContent = `最多 ${maxLen} 个字符`;
+
+  const btns = mask.querySelector('.confirm-btns');
+  btns.innerHTML =
+    '<input class="confirm-input" type="text" maxlength="' + maxLen + '" ' +
+    'value="' + String(defaultValue || '').replace(/"/g, '&quot;') + '">' +
+    '<button type="button" class="ghost" data-confirm="no">取消</button>' +
+    '<button type="button" data-confirm="yes">确定</button>';
+
+  // 输入框单独占一行
+  const input = btns.querySelector('.confirm-input');
+  mask.hidden = false;
+
+  const close = () => {
+    mask.hidden = true;
+    mask.onclick = null;
+  };
+
+  const commit = () => {
+    const v = input ? input.value : '';
+    close();
+    if (onOk) onOk(v);
+  };
+
+  mask.onclick = (e) => {
+    const btn = e.target.closest('[data-confirm]');
+    if (!btn) { if (e.target === mask) close(); return; }
+    if (btn.dataset.confirm === 'yes') commit();
+    else close();
+  };
+
+  if (input) {
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(); }
+    });
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  }
 }
 
 /**
@@ -1056,4 +1193,157 @@ export function renderUpgrade(save) {
       </div>`;
     list.appendChild(el);
   }
+}
+
+// ===================== 联机大厅渲染 =====================
+/**
+ * @param {{page:number,totalPages:number,rooms:Array}} meta
+ */
+export function renderLobby(meta) {
+  const list = document.getElementById('roomList');
+  if (!list) return;
+  list.innerHTML = '';
+
+  if (!meta.rooms.length) {
+    list.innerHTML = '<div class="room-empty">还没有房间，点右侧「创建房间」开一个</div>';
+  } else {
+    for (const r of meta.rooms) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'room-item';
+      el.dataset.room = r.id;
+      el.innerHTML = `
+        <span class="ri-id">房间 ${escapeHtml(r.id)}</span>
+        <span class="ri-meta">${r.players} 人 · ${r.mode === '1vN' ? '1v多' : '1v1'}</span>`;
+      list.appendChild(el);
+    }
+  }
+
+  const info = document.getElementById('lobbyPageInfo');
+  if (info) info.textContent = `第 ${meta.page} / ${meta.totalPages} 页`;
+}
+
+// ===================== 房间内渲染 =====================
+const SEAT_META = [
+  { key: 'escape', box: 'escapeSlots', cap: 4, countEl: 'escapeSeatCount', label: '逃脱者' },
+  { key: 'hunter', box: 'hunterSlots', cap: 1, countEl: 'hunterSeatCount', label: '追捕者' }
+];
+
+/**
+ * @param {object} room getRoom() 的返回值
+ */
+export function renderRoom(room) {
+  if (!room) return;
+
+  const idEl = document.getElementById('roomIdLabel');
+  const cntEl = document.getElementById('roomCountLabel');
+  if (idEl) idEl.textContent = `房间 ${room.id}`;
+  if (cntEl) cntEl.textContent = `${room.players.length}/5`;
+
+  // 房主标识 + 非房主禁用开始/设置
+  const me = room.players.find((p) => p.isSelf);
+  const iAmHost = !!(me && me.isHost);
+  const panel = document.getElementById('panelRoom');
+  if (panel) panel.classList.toggle('is-host', iAmHost);
+  const badge = document.getElementById('hostBadge');
+  if (badge) badge.hidden = !iAmHost;
+
+  for (const meta of SEAT_META) {
+    const box = document.getElementById(meta.box);
+    if (!box) continue;
+    box.innerHTML = '';
+
+    const inSeat = room.players.filter((p) => p.seat === meta.key);
+    const countEl = document.getElementById(meta.countEl);
+    if (countEl) countEl.textContent = `${inSeat.length}/${meta.cap}`;
+
+    for (let i = 0; i < meta.cap; i++) {
+      box.appendChild(makeSlot(inSeat[i], meta.key));
+    }
+  }
+
+  // 预备区
+  const readyBox = document.getElementById('readySlots');
+  if (readyBox) {
+    readyBox.innerHTML = '';
+    const inReady = room.players.filter((p) => p.seat === 'ready');
+    const rc = document.getElementById('readySeatCount');
+    if (rc) rc.textContent = `${inReady.length}/5`;
+    for (let i = 0; i < 5; i++) {
+      readyBox.appendChild(makeSlot(inReady[i], 'ready'));
+    }
+  }
+
+  // 地图下拉：把开始界面的选项复制过来（同一套天气/昼夜组合）
+  const mapSel = document.getElementById('roomMapPick');
+  if (mapSel) {
+    if (!mapSel.options.length) {
+      const src = document.getElementById('mapPick');
+      mapSel.innerHTML = src ? src.innerHTML
+        : '<option value="random">随机</option>';
+    }
+    mapSel.value = room.map || 'random';
+  }
+
+  const modeSel = document.getElementById('roomModePick');
+  if (modeSel) modeSel.value = room.mode || '1v1';
+
+  const summary = document.getElementById('roomSummary');
+  if (summary) {
+    const mapText = mapSel && mapSel.selectedOptions[0]
+      ? mapSel.selectedOptions[0].textContent : '随机';
+    summary.textContent = `当前选择：${mapText}，${(room.mode === '1vN') ? '1v多' : '1v1'}`;
+  }
+}
+
+/** 造一个座位框：有玩家就显示名字 + 操作，没玩家就显示「空」 */
+function makeSlot(p, seat) {
+  const el = document.createElement('div');
+  el.className = 'seat-slot' + (p ? '' : ' is-empty') + (p && p.isSelf ? ' is-me' : '');
+  el.dataset.seat = seat;
+  if (seat === 'ready') el.classList.add('ready-slot');
+
+  if (!p) {
+    el.textContent = '空';
+    return el;
+  }
+
+  const nameEl = document.createElement('span');
+  nameEl.className = 'slot-name';
+  // [联机] 还在游戏里的玩家，名字后面标「（游戏中）」
+  nameEl.textContent = p.name + (p.inGame ? '（游戏中）' : '');
+  // 自己的名字本身也能点（比只有小按钮更好点）
+  if (p.isSelf) nameEl.dataset.renameSelf = '1';
+  el.appendChild(nameEl);
+
+  // 自己的框：改名按钮
+  if (p.isSelf) {
+    const ops = document.createElement('div');
+    ops.className = 'slot-ops';
+
+    const ren = document.createElement('button');
+    ren.type = 'button';
+    ren.className = 'slot-mini';
+    ren.dataset.renameSelf = '1';
+    ren.textContent = '改名';
+    ops.appendChild(ren);
+
+    el.appendChild(ops);
+  } else if (seat === 'escape' || seat === 'hunter') {
+    // 别人的框：只有在逃脱者 / 追捕者列才有「申请换位」
+    //   （预备区的人不在阵容里，没有"换掉他"的意义）
+    const ops = document.createElement('div');
+    ops.className = 'slot-ops';
+
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'slot-mini';
+    sw.dataset.swap = p.id;
+    sw.textContent = '申请换位';
+    ops.appendChild(sw);
+
+    el.appendChild(ops);
+  }
+
+  return el;
 }

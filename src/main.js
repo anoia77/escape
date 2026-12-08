@@ -2,18 +2,24 @@
 // 具体逻辑都在各模块里，这里只负责"什么时候调用谁"以及游戏状态切换。
 
 import * as THREE from 'three';
+import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { CONFIG, applyDifficulty, getDifficulty } from './config.js';
-import { consumeExtSkillKey, consumeExtSkillCycle, consumeMelonShoot, input, initInput, consumePauseToggle, consumeSkill, consumeCoordToggle, consumeLineToggle, consumeHelpToggle } from './input.js';
+import { consumeExtSkillKey, consumeExtSkillCycle, consumeMelonShoot, input, initInput, consumePauseToggle, consumeSkill, consumeCoordToggle, consumeLineToggle, consumeHelpToggle, consumeSmallSkill, consumeVote } from './input.js';
 import { setUIMode, renderHUD, renderMelonHUD, resetMelonHUD, renderStamina, renderWeatherHUD, resetWeatherHUD, getPickedWeather, initUI, showBootError, setBootProgress, setTipVisible, getPickedDifficulty, renderDifficultyHUD, resetDifficultyHUD, renderBuffBar, resetBuffBar, renderExtBar, resetExtBar,
   renderEnemySpeed,
-  showBuffIntro, toggleBuffDetail, renderSlots, showConfirm, showNotice, renderUpgrade
+  showBuffIntro, toggleBuffDetail, renderSlots, showConfirm, showNotice, renderUpgrade, renderLobby, renderRoom, showPrompt
 } from './ui.js';
 import { initWorld, onResize, scene, renderer, updateSun, clampToMap, dirLight, ambientLight } from './world.js';
 import { createStyleMaterial, syncStyleUniforms } from './materials/style-mat.js';
 import { convertMapMaterials } from './materials/convert.js';
 import { initPostFX, resizePostFX, renderPostFX, updatePostFX } from './postfx.js';
-import { rollEnemyBuff, updateEnemyBuff, resetEnemyBuff } from './enemy-buff.js';
+import { rollEnemyBuff, updateEnemyBuff, resetEnemyBuff, forceArc, getArcState } from './enemy-buff.js';
 import { initSky, updateSky } from './sky.js';
+import {
+  listRooms, roomsOnPage, totalPages, createRoom, searchRoom as searchRoomData,
+  getRoom, joinRoom, renameSelf, switchSeat, leaveRoom, updateRoomSettings, addBotsToEscape, PAGE_SIZE,
+  requestSwap as requestSwapData, resolveSwap, clearSwapState, swapCooldownLeft, SWAP_TIMEOUT_MS, SEAT
+} from './lobby.js';
 import {
   listSlots, createSlot, loadSlot, getActiveSlot, setActiveSlot,
   recordGame, getActiveSave, renameSlot as renameSlotData, deleteSlot as deleteSlotData, clearActiveSlot,
@@ -29,17 +35,19 @@ const topCam = new THREE.OrthographicCamera(
   TOP_CAM_HALF * 0.75, -TOP_CAM_HALF * 0.75,
   0.01, 20
 );
-import { resetTerrain } from './terrain.js';
+import { resetTerrain, heightAt } from './terrain.js';
 import { loadMap3D, isMap3DEnabled } from './map3d.js';
 import { loadCollision, isCollisionReady, resolveMovement, getSegments } from './collision.js';
 import { cameraFPV, setCameraAspect, updateCamera } from './camera.js';
-import { createPlayer, updatePlayer, resetPlayer, bindPlayerForCamera, bindCameraToHead, isCameraBound } from './player.js';
+import { createPlayer, updatePlayer, resetPlayer, bindPlayerForCamera, bindCameraToHead, unbindCameraFromHead, isCameraBound, findHeadBone } from './player.js';
 import { createEnemy, updateEnemy, resetEnemy, applySpeedPenalty, recordPlayerTrail } from './enemy.js';
 import { initItems, refreshItems, updateItems } from './items.js';
-import { initObstacles, resetObstacles, updateObstacles, resolvePlayerObstacles, breakObstaclesAt } from './obstacles.js';
+import { initObstacles, resetObstacles, updateObstacles, resolvePlayerObstacles, breakObstaclesAt, setObstacleBreakHandler, breakObstacleAt } from './obstacles.js';
 import { tryCastSkill, updateSkill, isDashing, getSkillHUD, addCooldown } from './skill.js';
 import { burstDebris, updateEffects, clearEffects } from './fx.js';
-import { initLightning, resetLightning, updateLightning } from './lightning.js';
+import { initLightning, resetLightning, updateLightning, forceCast, forceCastAt, forceSmallAt } from './lightning.js';
+import { initAim, setAimActive, isAimActive, updateAim, AIM_LAYER } from './aim.js';
+import * as net from './net.js';
 import { initWeather, applyRandomWeather, updateWeather, hideWeather, showWeather, getWeather, updateHazeImmunity } from './weather.js';
 // [新] 三选一增益（仅简单模式）
 import { resetGains, tickPickTimer, applyGain, updateGains, getGainSpeedMul, getActiveEffects, clearPendings, hasEffect, setTimedEffect, rollThree } from './gain.js';
@@ -51,6 +59,7 @@ import { updateStamina, resetStamina } from './stamina.js';
 import { bindTimeStopScene, updateTimeStop, isFrozenAt, consumeHudStart } from './timestop.js';
 // 场景在 world.js 里创建，这里拿到后交给额外技能用（冰锥要加进场景）
 import { fireMelon, updateMelonShot, isMelonShotActive, resetMelonShot, bindMelonShotScene } from './melon-shot.js';
+import { setGoldenIndex, removeItemAt } from './items.js';
 
 bindExtSkillScene(scene);
 bindTimeStopScene(scene);
@@ -75,6 +84,18 @@ const state = {
   result: null,                     // 'win' | 'lose'，仅 gameover 时有效
   lastRecord: null,                 // 上一局的存档记录结果（新纪录标记等）
   runRecorded: false,               // 这一局是否已经写进存档（防重复记录）
+  viewTarget: 'player',             // 第一人称视角归属：'player'（星见雅）/ 'enemy'（月城柳）
+  onlineMode: false,                // [联机测试] true = 操控月城柳（追捕者）
+  onlineEscapes: 1,                 // 联机测试局里的逃脱者人数（决定场上星见雅个数）
+  aiming: false,                    // [联机] 大雷瞄准（E）
+  aimingSmall: false,               // [联机] 小雷瞄准（Q）
+  onlineRole: 'hunter',             // [联机] 'hunter' 操控月城柳 / 'escape' 操控星见雅
+  vote: null,                       // [联机] 投降投票状态
+  voteResultTimer: 0,               // 投票结果文字的剩余显示时间
+  botSurrenderSec: 0,               // 人机发起投降的倒计时（20 秒）
+  voteCooldown: 0,                  // 投票结束后的冷却（20 秒内不能再发起）
+  netSendAcc: 0,                    // 网络发送计时累加
+  lockedYaw: 0,                     // 切到敌人视角时冻结的玩家朝向
   loseReason: null,                 // 'caught' | 'lightning'，决定结算界面显示什么
   survivedSec: 0,
   currentSpeed: CONFIG.player.baseSpeed,
@@ -110,6 +131,27 @@ let hadPointerLock = false;
  * 衰减曲线由 CONFIG.player.boostDecay 控制（1 = 线性）。
  */
 function getCurrentSpeed() {
+  // [联机] 基础速度走独立数值（不吃单机存档的永久增益），
+  //   但**本局内**的临时效果必须生效：电弧减速 / 落雷麻痹 / 蜜瓜加速 / 冰雹减速。
+  //   否则速度面板上永远是一个固定数字，玩家感受不到"吃道具变快、被打变慢"。
+  if (state.onlineMode) {
+    const base = CONFIG.online.escape.speed;
+    const hailMul = getHailSlowMul();
+    const arcMul = state.arcSlowTimer > 0 ? state.arcSlowMul : 1;
+
+    // 被落雷劈中：速度 ×0.5（持续 hitSlowSec）
+    if (player && player.userData.stunTimer > 0) {
+      return base * (CONFIG.lightning.hitSlowRatio ?? 0.5) * hailMul * arcMul;
+    }
+
+    // 蜜瓜加速：按剩余时间衰减（和单机公式一致，只是基数换成联机基础速度）
+    if (state.boostTimer <= 0) return base * hailMul * arcMul;
+    const P2 = CONFIG.player;
+    const remain = state.boostTimer / (P2.boostDurationSec || 1);
+    const mult = 1 + ((P2.boostMultiplier || 1) - 1) * Math.pow(remain, P2.boostDecay || 1);
+    return base * mult * hailMul * arcMul;
+  }
+
   const P = CONFIG.player;
 
   // [新] 冰雹命中减速：乘在**所有来源的最后**，三种情况一致。
@@ -129,7 +171,7 @@ function getCurrentSpeed() {
   // 用 Math.min 是保证只会让人变慢 —— 万一基础速度本来就比 hitSpeed 还低，不会反而加速。
   // 注意这个减速**会盖过蜜瓜加速**：被劈中时蜜瓜的 2 倍速也救不了你。
   if (player && player.userData.stunTimer > 0) {
-    return Math.min(P.baseSpeed, CONFIG.lightning.hitSpeed) * hailMul * gainMul * arcMul;
+    return P.baseSpeed * (CONFIG.lightning.hitSlowRatio ?? 0.5) * hailMul * gainMul * arcMul;
   }
 
   if (state.boostTimer <= 0) return P.baseSpeed * hailMul * gainMul * arcMul;
@@ -144,6 +186,14 @@ function getCurrentSpeed() {
 const BASE_SPEED = CONFIG.player.baseSpeed;
 const BASE_STAMINA = CONFIG.player.staminaMax;
 
+/** 联机大厅当前页（从 1 开始） */
+let lobbyPage = 1;
+/** 当前所在房间号 */
+let currentRoomId = null;
+/** 换位申请的应答定时器（AI 模拟答复 / 6 秒超时兜底），离开房间要清掉 */
+let swapTimer = null;
+let swapHardTimer = null;   // 6 秒超时兜底
+
 /** 正在改名的槽位号（null = 没有） */
 let renamingSlot = null;
 
@@ -151,14 +201,130 @@ let renamingSlot = null;
 let skyTime = 0;
 const _skySun = new THREE.Vector3();
 
+/** 敌人（月城柳）的第一人称相机 —— 完全独立于 cameraFPV，
+ *  这样切视角时不会碰玩家的头骨绑定 / 朝向，反之亦然。 */
+const enemyCam = new THREE.PerspectiveCamera(
+  CONFIG.camera.fov, window.innerWidth / window.innerHeight,
+  CONFIG.camera.near, CONFIG.camera.far
+);
+const _enemyEye = new THREE.Vector3();
+const _enemyLook = new THREE.Vector3();
+const _enemyBack = new THREE.Vector3();
+
+/**
+ * 更新敌人相机。
+ *   联机模式：相机是头骨的子级 → 位置和朝向都由骨骼决定，这里只补固定偏移。
+ *   观察模式：看向星见雅。
+ * @returns {THREE.PerspectiveCamera}
+ */
+function updateEnemyCamera(e, p) {
+  const ud = e.userData || {};
+
+  // 位置：跟随头骨的世界坐标（"绑在她头上" = 跟着头走，不是做父子级挂载）
+  if (ud.headBone) {
+    ud.headBone.getWorldPosition(_enemyEye);
+    _enemyEye.y += CONFIG.online.hunter.eyeOffsetY + (ud.headToEyeY ?? 0.05);
+  } else {
+    // 月城柳模型没有 spine006 这类命名骨骼（301 个节点里找不到），
+    // 只能用固定眼高 —— 不能用包围盒高度：她的模型带武器/特效，
+    // 包围盒会高出一大截，算出来的"眼睛"直接飘到头顶上方。
+    _enemyEye.copy(e.position);
+    _enemyEye.y += CONFIG.online.hunter.eyeHeight;
+  }
+  // 相机沿视线**反方向**后移（默认 2cm）：贴脸太近时能看到自己的睫毛/头骨内壁
+  if (state.onlineMode) {
+    const back = _enemyBack.set(0, 0, 1).applyAxisAngle(UP_AXIS, input.yaw);
+    _enemyEye.addScaledVector(back, CONFIG.online.hunter.camBackOffset || 0);
+  }
+  enemyCam.position.copy(_enemyEye);
+
+  if (state.onlineMode) {
+    // 联机抬头有上限（默认 10°）：平视为 0，鼠标继续上滑也不会超过
+    const upLimit = CONFIG.online.hunter.maxPitchUpDeg * Math.PI / 180;
+    const pitch = Math.min(input.pitch, upLimit);
+    enemyCam.rotation.set(pitch, input.yaw, 0, 'YXZ');
+  } else {
+    _enemyLook.copy(p.position);
+    _enemyLook.y += 1.1;
+    enemyCam.lookAt(_enemyLook);
+  }
+
+  return enemyCam;
+}
+
 // ===================== 状态切换 =====================
+/**
+ * [联机] 右上角「当前速度」面板。
+ *   显示的是**可移动速度**（基础速度 × 各种倍率），不是实际位移速度 ——
+ *   所以站着不动时也能看到"现在跑起来能跑多快"。
+ *   自己的值用本地实时计算，对方的用网络上报值，两边看到的数字一致。
+ */
+function renderSpeedPanel() {
+  const panel = document.getElementById('speedPanel');
+  if (!panel) return;
+
+  const show = state.onlineMode
+    && (state.mode === 'playing' || state.mode === 'paused')
+    && net.isLobbyConnected();
+  panel.hidden = !show;
+  if (!show) return;
+
+  // ---- 自己这一侧 ----
+  let mySpd;
+  if (state.onlineRole === 'hunter') {
+    mySpd = (CONFIG.online.hunter.speed || 0) * (enemy ? (enemy.userData.slowMultiplier || 1) : 1);
+  } else {
+    mySpd = state.currentSpeed || CONFIG.online.escape.speed || 0;
+  }
+
+  // ---- 对方（按座位找）----
+  const peers = [...net.getPeers().entries()];
+  const hunterPeer = peers.find(([, q]) => q.seat === 'hunter');
+  const escPeer = peers.find(([, q]) => q.seat && q.seat !== 'hunter');
+
+  const hunterSpd = state.onlineRole === 'hunter' ? mySpd : (hunterPeer ? hunterPeer[1].spd : 0);
+  const escapeSpd = state.onlineRole === 'hunter' ? (escPeer ? escPeer[1].spd : 0) : mySpd;
+
+  const hEl = document.getElementById('spHunter');
+  const eEl = document.getElementById('spEscape');
+  if (hEl) hEl.textContent = hunterSpd > 0 ? hunterSpd.toFixed(2) + ' m/s' : '—';
+  if (eEl) eEl.textContent = escapeSpd > 0 ? escapeSpd.toFixed(2) + ' m/s' : '—';
+}
+
 function setMode(next, result = null) {
   state.mode = next;
   state.result = result;
+
+  // [联机] 暂停 = 只冻结我的输入（世界继续跑）。
+  //   单机暂停本来就不推进世界，这里同样清空按键，行为一致。
+  if (next === 'paused') {
+    input.frozen = true;
+    input.keys = {};               // 清掉"暂停时还按着 W"的残留
+    input.skillQueued = false;
+    input.extSkillQueued = false;
+    input.smallSkillQueued = false;
+    input.voteYesQueued = false;
+    input.voteNoQueued = false;
+  } else if (next === 'playing') {
+    input.frozen = false;
+  }
+
+  // [重要] 先记录、再渲染：
+  //   结算界面要显示"新纪录"，而新纪录是 recordRun 算出来的。
+  //   原来顺序反了 → 界面上永远看不到新纪录（数据是上一局的）。
+  if (next === 'gameover') recordRun();
+
   setUIMode(next, state);
 
-  // [新] 进入结算界面时，把这一局的成绩写进当前存档（只记一次）
-  if (next === 'gameover') recordRun();
+  // 右上角俯视小窗的边框：只在"真的在渲染小窗"时显示
+  //   （单机看 debugTopView 开关，联机恒开）
+  {
+    const tvf = document.getElementById('topViewFrame');
+    if (tvf) {
+      const show = (CONFIG.game.debugTopView || state.onlineMode) && next === 'playing';
+      tvf.hidden = !show;
+    }
+  }
 
   if (next === 'playing') {
     // 指针锁定必须在用户手势里调用（下面的按钮点击本身就是手势）。
@@ -174,10 +340,10 @@ function setMode(next, result = null) {
   } else if (document.pointerLockElement) {
     document.exitPointerLock();
     // [新] 离开游戏（暂停/结算/回菜单）：把天气表现藏起来 + 还原环境光。
-    //      不销毁 —— 下次开局直接复用，省一次构建开销。
-    hideWeather();
+    // [联机] 暂停只是"我停手"，世界照常运转 → 天气必须继续显示，不能藏
+    if (!(state.onlineMode && next === 'paused')) hideWeather();
   } else {
-    hideWeather();
+    if (!(state.onlineMode && next === 'paused')) hideWeather();
   }
 }
 
@@ -200,7 +366,9 @@ function resetGame(usePick = false) {
   // [新] 应用难度 —— 必须排在下面这些**读配置**的动作之前：
   //   applyDifficulty() 是直接改 CONFIG（敌速 / 落雷间隔 / 蜜瓜刷新），
   //   改完再让 refreshItems / resetLightning 去读，读到的才是本局难度对应的值。
-  applyDifficulty(getPickedDifficulty());
+  // [联机] 联机模式没有难度区分，只用天气/时间 —— 固定按 normal 应用，
+  //   免得沿用上一局单机选的困难档（敌人加速 / 落雷更密）。
+  applyDifficulty(state.onlineMode ? 'normal' : getPickedDifficulty());
   // ⚠️ 敌人增益必须在 applyDifficulty **之后**抽 —— 这个函数只改 CONFIG.difficulty.current，
   //    放在前面的话读到的还是上一局的难度（困难→普通时会误发增益）。
   rollEnemyBuff(enemy);
@@ -212,6 +380,15 @@ function resetGame(usePick = false) {
 
   state.survivedSec = 0;
   state.runRecorded = false;      // 新一局：允许重新记录
+  clearEscapeClones();            // 清掉上一局克隆出来的星见雅
+  // 新一局复位视角到玩家（否则上一局切到月城柳，这局一进来就是空视角）
+  //   ⚠️ 联机测试模式要跳过：那边开局就是「操控月城柳、视角在追捕者」，
+  //      在这里复位会把 startOnline 刚设好的 viewTarget='enemy' 又改回 player，
+  //      结果玩家操控的是月城柳，看到的却是星见雅的视角。
+  if (!state.onlineMode && state.viewTarget !== 'player') {
+    state.viewTarget = 'player';
+    if (enemy) enemy.visible = true;
+  }
   resetGains();   // [新] 三选一增益清零（新一局从零开始）
   resetBuffBar();
   resetExtSkills();   // [新] 额外技能清空
@@ -227,7 +404,8 @@ function resetGame(usePick = false) {
   resetStamina();           // [新] 新一局体力回满
   resetWeatherHUD();
   resetDifficultyHUD();
-  state.currentSpeed = CONFIG.player.baseSpeed;
+  // [联机] 初速用联机配置，不引用单机数值
+  state.currentSpeed = state.onlineMode ? CONFIG.online.escape.speed : CONFIG.player.baseSpeed;
   state.enemySlow = 1;
   state.arcSlowMul = 1;
   state.arcSlowTimer = 0;
@@ -260,6 +438,7 @@ function resetGame(usePick = false) {
  * 没有存档（理论上不会发生，因为进游戏必须先选存档）就静默跳过。
  */
 function recordRun() {
+  if (state.onlineMode) return;           // 联机测试局不计入存档
   if (state.runRecorded) return;          // 同一局只记一次
   const slot = getActiveSlot();
   if (!slot) return;
@@ -282,6 +461,232 @@ function recordRun() {
  * 进入游戏。
  * 困难模式会先弹「敌人增益说明」，玩家点确认后才真正开始。
  */
+/** 重新渲染大厅当前页 */
+function refreshLobby() {
+  // [联机·网络] 连了服务端就用服务端的房间列表（跨浏览器可见）
+  if (net.isLobbyConnected()) {
+    const all = net.getRoomsCache();
+    const per = PAGE_SIZE || 6;
+    const max = Math.max(1, Math.ceil(all.length / per));
+    if (lobbyPage > max) lobbyPage = max;
+    const start = (lobbyPage - 1) * per;
+    renderLobby({
+      page: lobbyPage,
+      totalPages: max,
+      rooms: all.slice(start, start + per)
+    });
+    return;
+  }
+
+  const max = totalPages();
+  if (lobbyPage > max) lobbyPage = max;
+  renderLobby({
+    page: lobbyPage,
+    totalPages: max,
+    rooms: roomsOnPage(lobbyPage)
+  });
+}
+
+const _zeroDir = new THREE.Vector3(0, 0, 0);   // 真正的零向量（别用 (0,0,1)，lengthSq 不为 0）
+
+// ===================== [联机测试] 多个星见雅占位 =====================
+//   房间里有多少个逃脱者，场景里就该有多少个星见雅。
+//   玩家模型本身算 1 个，剩下的用骨骼克隆补 —— 只播待机，不做任何移动。
+const escapeClones = [];
+
+function clearEscapeClones() {
+  for (const c of escapeClones) scene.remove(c);
+  escapeClones.length = 0;
+}
+
+/**
+ * @param {number} extra 需要额外克隆的个数（不含玩家自己）
+ */
+const DEBUG_NO_CLONES = false;  // true = 不出克隆体（排查用）
+
+function spawnEscapeClones(extra) {
+  clearEscapeClones();
+  if (DEBUG_NO_CLONES) {
+    console.log('[联机] 调试模式：克隆已禁用（用于排查重影）');
+    return;
+  }
+  if (!player || extra <= 0) return;
+
+  const clips = player.userData.animations || [];
+  const base = player.position.clone();
+  const total = extra + 1;
+
+  for (let i = 0; i < extra; i++) {
+    // ⚠️ SkeletonUtils.clone 内部会 JSON.stringify(source.userData) 做深拷贝，
+    //    而 player.userData.mixer 是 AnimationMixer → AnimationAction → _mixer 循环引用，
+    //    直接序列化会抛 "Converting circular structure to JSON"。
+    //    所以克隆时先把 userData 换成空对象，克隆完再还原。
+    const savedUserData = player.userData;
+    player.userData = {};
+    let c;
+    try {
+      c = skeletonClone(player);
+    } finally {
+      player.userData = savedUserData;
+    }
+
+    // ⚠️ cameraFPV 挂在玩家头骨下面，克隆会连相机一起复制一份 —— 必须摘掉，
+    //    否则场景里多出几个相机（虽然不影响渲染，但会跟着骨骼乱跑）。
+    const cams = [];
+    c.traverse((o) => { if (o.isCamera) cams.push(o); });
+    for (const cam of cams) cam.removeFromParent();
+
+    // 围在玩家周围（半径 1.3 米）—— 都在同一开局点附近，但不是完全重合，
+    //   否则 4 个人叠在一处看不出数量，还会 Z-fighting 闪烁。
+    // 围在玩家周围，半径 1.5 米（相邻两人间距约 2.6 米，看得清是几个人）
+    const a = (i / Math.max(1, extra)) * Math.PI * 2 + 0.5;
+    c.position.set(
+      base.x + Math.cos(a) * 1.5,
+      base.y,
+      base.z + Math.sin(a) * 1.5
+    );
+    c.rotation.y = player.rotation.y;
+
+    scene.add(c);
+    escapeClones.push(c);
+
+    if (clips.length) {
+      // ⚠️ 不能随便拿 clips[0] —— 它可能是 run，克隆体会在原地跑步。
+      //   优先用玩家**当前**在播的动作（联机模式下是站立），再按名字兜底。
+      const idleName = player.userData.curAnim || 'zhanli';
+      const arr = clips.find((cl) => cl.name === idleName)
+        || clips.find((cl) => /zhanli|idle|stand/i.test(cl.name))
+        || clips[0];
+
+      const mixer = new THREE.AnimationMixer(c);
+      const action = mixer.clipAction(arr);
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.play();
+      c.userData.mixer = mixer;
+      c.userData.animName = arr.name;
+    }
+  }
+
+  // 诊断：玩家自己身上挂了几套可见模型（重影常常是这里多了一套）
+  let playerMeshes = 0;
+  const names = [];
+  player.traverse((o) => {
+    if (o.isSkinnedMesh || (o.isMesh && o.visible)) {
+      playerMeshes++;
+      if (names.length < 6) names.push(o.name || '(无名)');
+    }
+  });
+  console.log(`[联机] 场上星见雅 × ${total}（克隆 ${extra}）`);
+  console.log(`[联机] 玩家身上的网格数：${playerMeshes} →`, names.join(', '));
+}
+
+function updateEscapeClones(dt) {
+  for (const c of escapeClones) {
+    if (c.userData.mixer) c.userData.mixer.update(dt);
+  }
+}
+const _hunterStep = new THREE.Vector3();
+
+/**
+ * [联机测试] 用玩家输入驱动月城柳（追捕者）。
+ *   · 移动直接用 updateWorld 里算好的 moveDir（已经按视角转成世界方向）
+ *   · 站住时朝向跟鼠标；走动时朝向跟移动方向
+ *   · 不走 AI：不寻路、不判抓，先把"追捕者能操作"这件事跑通
+ */
+function controlHunter(dt, dir, moving) {
+  if (!enemy) return;
+
+  const ON = CONFIG.online.hunter;
+  const ud = enemy.userData || {};
+
+  // ---- 身体转向：左右鼠标 ----
+  //   敌人模型面朝 +Z（enemy.js 用 atan2(dir.x, dir.z) 设朝向），
+  //   所以直接用 yaw 即可，不需要像玩家那样减 π。
+  enemy.rotation.y = input.yaw + ON.modelYaw;
+
+  // ---- 移动：WASD（数值来自 CONFIG.online，不引用单机）----
+  if (moving && dir.lengthSq() > 1e-6) {
+    enemy.position.x += dir.x * ON.speed * dt;
+    enemy.position.z += dir.z * ON.speed * dt;
+  }
+  clampToMap(enemy.position);
+
+  // ---- 动画 + 头部俯仰 ----
+  //   顺序很关键（实测得出的）：
+  //     timeScale = 0 时 action **不会**重写骨骼（three 的 _updateTime(0) 后
+  //     PropertyMixer 不 apply），所以不能指望"动画每帧覆盖旧俯仰"。
+  //   正确三步：
+  //     ① 先把上一帧叠加的俯仰撤掉 → 头骨回到纯动画值
+  //     ② 推进动画（跑步时推进时间；站住时 timeScale=0，值不变但保持干净）
+  //     ③ 再叠加本帧俯仰
+  const hb = ud.headBone;
+  // 抬头有上限（默认 10°）：和相机用同一个钳制值，否则头转得比相机多、会脱节
+  const upLimit = ON.maxPitchUpDeg * Math.PI / 180;
+  const pitchClamped = Math.min(input.pitch, upLimit);
+  const p = -pitchClamped * ON.headPitchRatio;
+
+  // ① 撤销上次叠加
+  if (hb) hb.rotation.x -= (ud.appliedHeadPitch || 0);
+
+  // ② 推进动画：走动播 run、站住播 daiji（待机）
+  //   daiji 只有 1 帧，LoopRepeat 播出来就是一个静止姿势。
+  if (ud.mixer) {
+    const runA = ud.mainAction;
+    const idleA = ud.idleAction;
+
+    if (moving) {
+      if (idleA && idleA.enabled) { idleA.enabled = false; idleA.setEffectiveWeight(0); }
+      if (runA && !runA.enabled) runA.enabled = true;
+      if (runA) {
+        runA.setEffectiveWeight(1);
+        runA.setEffectiveTimeScale(ON.animSpeed);
+      }
+    } else {
+      if (idleA) {
+        if (!idleA.enabled) { idleA.enabled = true; idleA.play(); }
+        idleA.setEffectiveWeight(1);
+        idleA.setEffectiveTimeScale(1);
+      }
+      if (runA) {
+        // 没有待机动作时退回"定格跑步"（timeScale=0）
+        runA.setEffectiveWeight(idleA ? 0 : 1);
+        if (!idleA) runA.setEffectiveTimeScale(0);
+      }
+    }
+
+    ud.mixer.update(dt);
+  }
+
+  // ③ 叠加本帧俯仰
+  if (hb) {
+    hb.rotation.x += p;
+    ud.appliedHeadPitch = p;
+  }
+}
+
+/**
+ * 切换第一人称视角：星见雅 ⇄ 月城柳。
+ *   挂头骨的绑定模式只能绑玩家，所以切到敌人时先解绑，让相机退回"跟随位置"模式。
+ */
+function toggleViewTarget() {
+  if (!enemy || !player) return;
+
+  if (state.viewTarget === 'player') {
+    state.viewTarget = 'enemy';
+    // 冻结玩家朝向：记下当前值，切回来时再解冻
+    state.lockedYaw = input.yaw;
+    // [重要] 完全不碰 cameraFPV / 头骨绑定 —— 玩家那边照常更新，
+    //   只是渲染时改用 enemyCam。这样切视角不会让星见雅的头或身体错位。
+    // 只隐藏月城柳自己的模型：第一人称相机在模型内部，不隐藏会看到内壁。
+    enemy.visible = false;
+    console.log('[视角] 已切换到月城柳（追捕者）');
+  } else {
+    state.viewTarget = 'player';
+    enemy.visible = true;
+    console.log('[视角] 已切回星见雅（逃脱者）');
+  }
+}
+
 /**
  * 把当前存档的永久增益写进运行时配置。
  * 每次开局前调用一次 —— 基于 BASE 值重算，不做累加。
@@ -309,6 +714,12 @@ function beginGame() {
   }
   applyPerksToConfig();
   resetGame(true);
+
+  // [联机测试] 重开时把克隆体补回来（resetGame 会先清空）
+  if (state.onlineMode) {
+    spawnEscapeClones(Math.max(0, state.onlineEscapes - 1));
+    if (enemy) enemy.visible = false;
+  }
   const buff = enemy?.userData?.buffId;
   if (buff) {
     showBuffIntro(buff);
@@ -320,8 +731,622 @@ function beginGame() {
 
 /** 回到开始界面。暂停面板的「重来」走这里 */
 function returnToMenu() {
+  state.onlineMode = false;
+  state.viewTarget = 'player';
+  state.onlineRole = 'hunter';
+  state.aiming = false;
+  state.aimingSmall = false;
+  setAimActive(false);                 // 关掉瞄准白圈/光柱
+  enemyCam.layers.disable(AIM_LAYER);  // 取消瞄准层可见性（切回单机不该看到）
+  delete document.body.dataset.online;    // 界面切回单机形态
+  delete document.body.dataset.role;
+  if (player) player.visible = true;   // 联机追捕者会隐藏自己，退出必须还原
+  if (enemy) {
+    enemy.visible = true;
+    enemy.userData.buffId = null;      // 联机给的电弧 buff 不能带回单机
+  }
+  resetEnemyBuff();                    // 电弧状态机也复位
+  clearEscapeClones();
+
+  // [联机·网络] 断开并清掉远端占位
+  net.disconnect();
+  disposeRemoteAvatars();
+  document.getElementById('netDebug')?.remove();
+  const tvf2 = document.getElementById('topViewFrame');
+  if (tvf2) tvf2.hidden = true;
   resetGame();                  // 先把场景恢复干净，再回开始界面
   setMode('menu');
+}
+
+// ===================== [联机] 开局准备（选技能 → 就绪） =====================
+
+const ONLINE_SKILLS = [
+  { id: 'freeze', name: '冰锥冻结' },
+  { id: 'timeStop', name: '时间停止' },
+  { id: 'block3', name: '临时障碍' }
+];
+
+let readyState = null;      // { players: [{name,isSelf,isBot,skill,ready}], onAllReady }
+let pendingOnline = null;   // 已选好阵容、等就绪后真正开局的信息
+let lobbyLeft = false;      // 刚点过"离开房间"：忽略迟到的 room 推送
+
+// [联机] 追捕者技能冷却（秒）：落雷 20 / 小雷 12 / 电弧 25
+const SKILL_CD = { lightning: 20, small: 12, arc: 25 };
+const skillCd = { lightning: 0, small: 0, arc: 0 };
+
+function tickSkillCooldown(dt) {
+  for (const k of Object.keys(skillCd)) {
+    if (skillCd[k] > 0) skillCd[k] = Math.max(0, skillCd[k] - dt);
+  }
+}
+const remoteAvatars = new Map();   // 网络远端玩家：id -> 真实模型实例
+const _remotePos = new THREE.Vector3();
+
+/** 清掉所有远端模型（模型是 Group，要 traverse 释放） */
+// 调试：查看本地角色可见性（确认联机没污染单机）
+if (typeof window !== 'undefined') {
+  window.__vis = () => ({
+    mode: state.mode, online: state.onlineMode, role: state.onlineRole,
+    player: player ? player.visible : null,
+    enemy: enemy ? enemy.visible : null,
+    clones: escapeClones.length,
+    remotes: remoteAvatars.size
+  });
+}
+
+// 调试：查看远端模型的动画状态
+if (typeof window !== 'undefined') {
+  window.__remoteInfo = () => [...remoteAvatars.entries()].map(([id, o]) => ({
+    id: id.slice(0, 4),
+    pos: [+o.position.x.toFixed(1), +o.position.z.toFixed(1)],
+    mixerTime: o.userData.mixer ? +o.userData.mixer.time.toFixed(2) : null,
+    hasHead: !!o.userData.headBone,
+    headRotX: o.userData.headBone ? +o.userData.headBone.rotation.x.toFixed(3) : null,
+    runW: o.userData.runA ? +o.userData.runA.getEffectiveWeight().toFixed(2) : null,
+    idleW: o.userData.idleA ? +o.userData.idleA.getEffectiveWeight().toFixed(2) : null
+  }));
+}
+
+function disposeRemoteAvatars() {
+  for (const [, obj] of remoteAvatars) {
+    scene.remove(obj);
+    obj.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
+  }
+  remoteAvatars.clear();
+}
+
+/**
+ * 用真实角色模型克隆一个远端玩家。
+ * @param {'hunter'|'escape'} seat
+ */
+function createRemoteAvatar(seat) {
+  const src = seat === 'hunter' ? enemy : player;
+  if (!src) return null;
+
+  // SkeletonUtils.clone 会 JSON.stringify(userData)，而 mixer 有循环引用 → 先清空
+  const saved = src.userData;
+  src.userData = {};
+  let c;
+  try {
+    c = skeletonClone(src);
+  } finally {
+    src.userData = saved;
+  }
+
+  // 克隆会把挂在头骨下的相机也复制一份，摘掉
+  const cams = [];
+  c.traverse((o) => { if (o.isCamera) cams.push(o); });
+  for (const cam of cams) cam.removeFromParent();
+
+  c.visible = true;
+
+  // 找头骨（复用单机那套命名优先级）
+  c.userData.headBone = findHeadBone(c);
+  if (c.userData.headBone) {
+    // 记录静止姿态的 X 旋转作为基线：远端动画里没有头部通道，
+    //   mixer 不会重置它 → 必须每帧写回"基线 + pitch"，不能用 += 累加
+    c.userData.baseHeadX = c.userData.headBone.rotation.x;
+  } else {
+    console.warn('[联机] 远端模型没找到头骨，头部俯仰不会同步');
+  }
+
+  // 动画：跑步 + 待机
+  const clips = (saved && saved.animations) || [];
+  console.log(`[联机] 远端模型 ${seat}｜clip 数 ${clips.length}：${clips.map((c) => c.name).join(',')}`);
+  if (clips.length) {
+    const runClip = clips.find((cl) => cl.name === 'run')
+      || clips.find((cl) => /run|paobu/i.test(cl.name))
+      || clips[0];
+    const idleClip = clips.find((cl) => cl.name === 'daiji')
+      || clips.find((cl) => /zhanli|idle|stand|daiji/i.test(cl.name))
+      || null;
+
+    const mixer = new THREE.AnimationMixer(c);
+    const runA = mixer.clipAction(runClip);
+    runA.setLoop(THREE.LoopRepeat, Infinity);
+    runA.setEffectiveWeight(0);
+    runA.play();
+
+    let idleA = null;
+    if (idleClip) {
+      idleA = mixer.clipAction(idleClip);
+      idleA.setLoop(THREE.LoopRepeat, Infinity);
+      idleA.setEffectiveWeight(1);
+      idleA.play();
+    }
+    c.userData.mixer = mixer;
+    c.userData.runA = runA;
+    c.userData.idleA = idleA;
+    console.log(`[联机] 远端动画已绑定：run=${runClip.name} idle=${idleClip ? idleClip.name : '无'}`);
+  } else {
+    console.warn('[联机] 远端模型没有可用的动画 clip');
+  }
+
+  scene.add(c);
+  return c;
+}
+let readyTimer = 0;         // AI 就绪计时
+
+function skillName(id) {
+  if (id === 'arc') return '电弧';
+  const s = ONLINE_SKILLS.find((x) => x.id === id);
+  return s ? s.name : '未选择';
+}
+
+/** 网络模式：用服务端房间数据渲染准备卡 */
+function syncReadyFromServer(room) {
+  if (!room || !room.players) return;
+  const fighters = room.players.filter((p) => p.seat === 'escape' || p.seat === 'hunter');
+  readyState = {
+    players: fighters.map((p) => ({
+      name: p.name,
+      isSelf: p.isSelf,
+      isBot: p.isBot,
+      isHunter: p.seat === 'hunter',
+      skill: p.skill || (p.seat === 'hunter' ? 'arc' : null),
+      ready: p.ready
+    })),
+    onAllReady: null          // 开局由服务端的 startGame 驱动
+  };
+  renderReadyPanel();
+}
+
+function renderReadyPanel() {
+  const box = document.getElementById('readyList');
+  if (!box || !readyState) return;
+  box.innerHTML = '';
+
+  const escapers = readyState.players.filter((p) => !p.isHunter);
+  const hunters = readyState.players.filter((p) => p.isHunter);
+
+  // ---- 逃脱者 ----
+  const escTitle = document.createElement('div');
+  escTitle.className = 'ready-group-title';
+  escTitle.textContent = `逃脱者（${escapers.length}）`;
+  box.appendChild(escTitle);
+  for (const p of escapers) box.appendChild(makeReadyRow(p));
+
+  // ---- 分割线 ----
+  if (hunters.length) {
+    const sep = document.createElement('div');
+    sep.className = 'ready-sep';
+    const label = document.createElement('span');
+    label.textContent = '追捕者';
+    sep.appendChild(label);
+    box.appendChild(sep);
+    for (const p of hunters) box.appendChild(makeReadyRow(p));
+  }
+}
+
+/** 渲染一行（逃脱者/追捕者共用；追捕者的技能固定为电弧） */
+function makeReadyRow(p) {
+  {
+    const row = document.createElement('div');
+    row.className = 'ready-row' + (p.ready ? ' is-ready' : '') + (p.isSelf ? ' is-me' : '');
+    const left = document.createElement('div');
+    left.className = 'rr-left';
+    const name = document.createElement('div');
+    name.className = 'rr-name';
+    name.textContent = p.name + (p.isSelf ? '（你）' : '');
+    const st = document.createElement('div');
+    st.className = 'rr-state' + (p.ready ? ' ready' : '');
+    st.textContent = p.ready ? '已就绪' : '未就绪';
+    left.appendChild(name);
+    left.appendChild(st);
+    row.appendChild(left);
+
+    // ---- 别人 / AI：只显示技能名（纯文本），不放任何按钮 ----
+    if (!p.isSelf) {
+      const sk = document.createElement('span');
+      sk.className = 'rr-skill-text';
+      sk.textContent = p.skill ? skillName(p.skill) : '—';
+      row.appendChild(sk);
+      return row;
+    }
+
+    // ---- 自己：可选的技能按钮 + 下拉 ----
+    const wrap = document.createElement('div');
+    wrap.className = 'rr-skill-wrap';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'rr-skill';
+    btn.textContent = (p.skill ? skillName(p.skill) : '选择技能') + ' ▾';
+    btn.disabled = p.ready;
+    wrap.appendChild(btn);
+
+    if (!p.ready) {
+      const menu = document.createElement('div');
+      menu.className = 'rr-menu';
+      menu.hidden = true;
+      // 追捕者只有电弧；逃脱者三种
+      const pool = p.isHunter ? [{ id: 'arc', name: '电弧' }] : ONLINE_SKILLS;
+      // 已选的排最前
+      const list = [...pool].sort((a, b) =>
+        (a.id === p.skill ? -1 : 0) - (b.id === p.skill ? -1 : 0));
+      for (const sk of list) {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'rr-opt' + (sk.id === p.skill ? ' is-current' : '');
+        opt.textContent = sk.name;
+        opt.addEventListener('click', (e) => {
+          e.stopPropagation();
+          p.skill = sk.id;
+          menu.hidden = true;
+          renderReadyPanel();
+        });
+        menu.appendChild(opt);
+      }
+      wrap.appendChild(menu);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        menu.hidden = !menu.hidden;
+      });
+    }
+    row.appendChild(wrap);
+
+    // 确定按钮
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'rr-confirm';
+    ok.textContent = p.ready ? '已确定' : '确定';
+    ok.disabled = p.ready || !p.skill;
+    if (!p.ready) {
+      ok.addEventListener('click', () => {
+        if (!p.skill) return;
+        if (net.isLobbyConnected()) {
+          // 交给服务端：它会在全员就绪时下发 startGame
+          net.setReadyReq(p.isHunter ? 'arc' : p.skill);
+          p.ready = true;
+          renderReadyPanel();
+          return;
+        }
+        p.ready = true;
+        renderReadyPanel();
+        checkAllReady();
+      });
+    }
+    row.appendChild(ok);
+
+    return row;
+  }
+}
+
+/** 每一帧：AI 自动选技能并确定 */
+function updateReady(dt) {
+  if (!readyState) return;
+  if (net.isLobbyConnected()) return;   // 网络模式：就绪状态由服务端管理
+  readyTimer += dt;
+  if (readyTimer < 1.2) return;
+  readyTimer = 0;
+
+  let changed = false;
+  for (const p of readyState.players) {
+    if (!p.isBot || p.ready) continue;
+    if (!p.skill) p.skill = ONLINE_SKILLS[(Math.random() * ONLINE_SKILLS.length) | 0].id;
+    else { p.ready = true; changed = true; }
+  }
+  if (changed) renderReadyPanel();
+  checkAllReady();
+}
+
+function checkAllReady() {
+  if (!readyState) return;
+  if (net.isLobbyConnected()) return;   // 开局由服务端的 startGame 驱动
+  if (!readyState.players.every((p) => p.ready)) return;
+  const cb = readyState.onAllReady;
+  const players = readyState.players;
+  readyState = null;
+  const box = document.getElementById('readyList');
+  if (box) box.innerHTML = '';
+  if (cb) cb(players);
+}
+
+/**
+ * 全部就绪 → 真正开一局。
+ * @param {boolean} isHunter 自己是不是追捕者
+ * @param {number} escapes 逃脱者人数
+ * @param {object} room 房间
+ * @param {Array} list 参战名单（含各自选的技能）
+ */
+function beginOnlineMatch(isHunter, escapes, room, list) {
+  pendingOnline = null;
+  try {
+    state.onlineMode = true;
+    state.viewTarget = isHunter ? 'enemy' : 'player';
+    state.onlineEscapes = escapes;
+
+    const mapEl = document.getElementById('mapPick');
+    if (mapEl && room.map) mapEl.value = room.map;
+
+    applyPerksToConfig();
+    resetGame(true);
+
+    // 技能：清空上一局残留，按准备卡的选择发放（每人 2 次）
+    resetExtSkills();
+    const mine = list.find((p) => p.isSelf);
+    // 只有逃脱者有额外技能；追捕者的 C 是电弧，不进队列
+    if (mine && !mine.isHunter && mine.skill) {
+      pushExtSkill(mine.skill, 2);
+      console.log(`[联机] 你的额外技能：${skillName(mine.skill)} ×2`);
+    }
+
+    // ⚠️ 只给"AI 逃脱者"造克隆体。
+    //    真玩家会通过网络同步渲染成远端模型，再克隆就会多出一个站在出生点的假人。
+    const botEscapes = list.filter((p) => p.isBot && !p.isHunter).length;
+    spawnEscapeClones(Math.max(0, botEscapes));
+
+    // [联机] 非自己操控的角色一律隐藏本地实例，统一由网络远端模型来表现：
+    //   · 追捕者视角：本地星见雅隐藏（真的那个走网络），本地月城柳是"我"（相机挂在上面，本来也要隐藏）
+    //   · 逃脱者视角：本地星见雅是"我"（第一人称），本地月城柳隐藏（追捕者走网络）
+    //   不隐藏的话，场上会同时出现"本地版"和"远端版"两个角色。
+    player.visible = !isHunter;
+    enemy.visible = false;
+
+    // 两种角色都要打上 arc 标记：
+    //   · 追捕者：自己的 C 技能靠状态机推进
+    //   · 逃脱者：要在本地看到远端放的电弧，同样需要状态机跑起来（auto=false，不会自己起手）
+    if (enemy.userData) enemy.userData.buffId = 'arc';
+
+    if (isHunter) {
+      enemyCam.layers.enable(AIM_LAYER);
+    }
+
+    document.body.dataset.online = '1';
+    document.body.dataset.role = isHunter ? 'hunter' : 'escape';
+
+    // [联机·网络] 位置同步复用大厅那条 WebSocket，不再单开连接
+    console.log('[联机] 位置同步已就绪（复用大厅连接）');
+
+    setMode('playing');
+    const tvf = document.getElementById('topViewFrame');
+    if (tvf) tvf.hidden = false;
+  } catch (err) {
+    console.error('[联机] 开局失败：', err);
+    state.onlineMode = false;
+    state.viewTarget = 'player';
+    showNotice('开局失败', String(err && err.message ? err.message : err));
+    setMode('room');
+  }
+}
+
+// ===================== [联机] 逃脱者投降投票 =====================
+
+const VOTE_DURATION_SEC = 15;   // 投票有效期
+const BOT_YES_CHANCE = 0.8;     // 人机投降概率
+const BOT_INITIATE_SEC = 20;    // 人机发起投票的时间
+
+function renderVoteBar() {
+  const bar = document.getElementById('voteBar');
+  const res = document.getElementById('voteResult');
+  if (res) res.hidden = true;
+  if (!bar) return;
+
+  const v = state.vote;
+  if (!v || !v.active) { bar.hidden = true; return; }
+
+  bar.hidden = false;
+
+  const yes = v.players.filter((p) => p.vote === 'yes').length;
+  const setText = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+  setText('vbYes', String(yes));
+  setText('vbTotal', String(v.players.length));
+
+  const list = document.getElementById('vbList');
+  if (list) {
+    list.innerHTML = '';
+    for (const p of v.players) {
+      const span = document.createElement('span');
+      const cls = p.vote === 'yes' ? 'yes' : p.vote === 'no' ? 'no' : 'pending';
+      span.className = `vb-item ${cls}`;
+      span.textContent = `${p.name}:${p.vote === 'yes' ? '已投降' : p.vote === 'no' ? '未投降' : '待定'}`;
+      list.appendChild(span);
+    }
+  }
+}
+
+function startVote(initiatorName) {
+  // 已经在投票中，或刚结束还在冷却 → 不允许再发起
+  if (state.vote && state.vote.active) return false;
+  if (state.voteCooldown > 0) return false;
+
+  const n = Math.max(1, state.onlineEscapes);
+  const players = [];
+  // 自己（逃脱者位）算 1 个，其余补 AI
+  for (let i = 0; i < n; i++) {
+    const isSelf = i === 0;
+    players.push({
+      id: isSelf ? 'self' : `bot-${i}`,
+      name: isSelf ? '我' : `玩家${i + 1}`,
+      isBot: !isSelf,
+      vote: null
+    });
+  }
+  state.vote = {
+    active: true,
+    players,
+    remain: VOTE_DURATION_SEC,
+    initiator: initiatorName || '我'
+  };
+  renderVoteBar();
+  console.log(`[联机] ${initiatorName} 发起投降投票，${n} 名逃脱者参与`);
+  return true;
+}
+
+function castVote(name, yes) {
+  const v = state.vote;
+  if (!v || !v.active) return;
+  const p = v.players.find((x) => x.name === name);
+  if (!p || p.vote !== null) return;
+  p.vote = yes ? 'yes' : 'no';
+  console.log(`[联机] ${name} 投票：${yes ? '投降' : '不投降'}`);
+  renderVoteBar();
+  checkVoteEnd();
+}
+
+function checkVoteEnd() {
+  const v = state.vote;
+  if (!v || !v.active) return;
+
+  const allYes = v.players.every((p) => p.vote === 'yes');
+  const anyNo = v.players.some((p) => p.vote === 'no');
+  const allVoted = v.players.every((p) => p.vote !== null);
+
+  if (allYes) {
+    endVote('surrender');
+    return;
+  }
+  if (anyNo || allVoted) {
+    endVote('continue');
+  }
+}
+
+function endVote(result) {
+  const v = state.vote;
+  if (!v || !v.active) return;
+  v.active = false;
+
+  const bar = document.getElementById('voteBar');
+  if (bar) bar.hidden = true;
+
+  state.voteCooldown = 20;   // 投票结束后 20 秒才能再发起
+
+  if (result === 'surrender') {
+    console.log('[联机] 全体投降 → 逃脱者认输');
+    state.loseReason = 'surrender';
+    state.result = 'lose';
+    state.vote = null;
+    // [联机] 通知对方：他赢了（投降必须让双方同时结束）
+    if (state.onlineMode && net.isLobbyConnected()) net.surrenderReq();
+    setMode('gameover');
+    return;
+  }
+
+  // 继续游戏：显示结果文字，5 秒后消失
+  console.log('[联机] 投票结束 → 继续游戏');
+  const res = document.getElementById('voteResult');
+  if (res) {
+    res.textContent = '投票结果为继续游戏';
+    res.hidden = false;
+  }
+  state.voteResultTimer = 5;
+  state.vote = null;
+}
+
+/** 每帧驱动投票：玩家按键、人机随机、超时 */
+function updateVote(dt) {
+  if (state.voteCooldown > 0) state.voteCooldown = Math.max(0, state.voteCooldown - dt);
+
+  // 结果文字倒计时（与投票本身独立）
+  if (state.voteResultTimer > 0) {
+    state.voteResultTimer -= dt;
+    if (state.voteResultTimer <= 0) {
+      const res = document.getElementById('voteResult');
+      if (res) res.hidden = true;
+    }
+  }
+
+  if (state.onlineMode && state.onlineRole === 'escape') {
+    // 人机 20 秒时发起一次投票
+    if (!state.vote && state.voteCooldown <= 0 && state.voteResultTimer <= 0 && state.botSurrenderSec >= 0) {
+      state.botSurrenderSec += dt;
+      if (state.botSurrenderSec >= BOT_INITIATE_SEC) {
+        state.botSurrenderSec = -1;   // 只发起一次
+        startVote('玩家2');
+      }
+    }
+
+    // 玩家按 Y / N
+    const key = consumeVote();
+    if (key && state.vote && state.vote.active) {
+      castVote('我', key === 'yes');
+    }
+  }
+
+  const v = state.vote;
+  if (!v || !v.active) return;
+
+  // 人机随机投票（每个 tick 有概率决定，避免同帧全投完）
+  for (const p of v.players) {
+    if (!p.isBot || p.vote !== null) continue;
+    if (Math.random() < 0.012) {
+      castVote(p.name, Math.random() < BOT_YES_CHANCE);
+    }
+  }
+
+  // 超时
+  v.remain -= dt;
+  if (v.remain <= 0) {
+    endVote('continue');
+  }
+}
+
+/**
+ * [联机] 从游戏里回到**当前房间**（不退出房间）。
+ *   和 returnToMenu 的区别只有最后一步：回房间而不是回开始界面。
+ */
+function returnToRoom() {
+  state.onlineMode = false;
+  state.viewTarget = 'player';
+  state.onlineRole = 'hunter';
+  state.aiming = false;
+  state.aimingSmall = false;
+  state.surrender = false;
+  setAimActive(false);
+  enemyCam.layers.disable(AIM_LAYER);
+  delete document.body.dataset.online;
+  delete document.body.dataset.role;
+  if (player) player.visible = true;
+  if (enemy) {
+    enemy.visible = true;
+    enemy.userData.buffId = null;
+  }
+  resetEnemyBuff();
+  clearEscapeClones();
+  net.disconnect();
+  disposeRemoteAvatars();
+  document.getElementById('netDebug')?.remove();
+  const tvf = document.getElementById('topViewFrame');
+  if (tvf) tvf.hidden = true;
+  resetGame();
+
+  // [联机] 告诉服务端"我已回房间"，所有人都回来才能再开一局
+  if (net.isLobbyConnected()) net.backToRoomReq();
+
+  const room = currentRoomId
+    ? (net.isLobbyConnected() ? net.getRoomCache(currentRoomId) : getRoom(currentRoomId))
+    : null;
+  if (room) {
+    renderRoom(room);
+    setMode('room');
+  } else {
+    setMode('menu');
+  }
 }
 
 /**
@@ -492,7 +1517,17 @@ function beginGainPick() {
   });
 }
 
-function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
+function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
+  // [联机] 只有"坐在追捕者位"时才冻结星见雅；逃脱者位是正常操控星见雅
+  const onlineHunter = state.onlineMode && state.onlineRole === 'hunter';
+
+  // [关键] 切到敌人视角时，鼠标的 yaw **不能再驱动玩家朝向**
+  //   否则转动视角会看到星见雅在原地跟着鼠标转（用户反馈的现象）。
+  //   这里给 updatePlayer 传一个冻结的 yaw（切换那一刻的值）。
+  //   ⚠️ 必须定义在函数开头 —— 后面 updatePlayer 和第 900 行的相机都要用它，
+  //      写在后面会因为 const 的 TDZ 直接抛 ReferenceError。
+  const yawForPlayer = state.viewTarget === 'enemy' ? state.lockedYaw : input.yaw;
+
   // ---- 生存计时与胜利判定 ----
   state.survivedSec += dt;
 
@@ -514,11 +1549,32 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   //      会一直挂着，恢复游戏第一帧才突然生效。原因见 animate() 里的说明。
   if (extCycle) cycleExtSkill();
   if (extCast) {
-    const qBefore = getExtSkills();
-    console.log('[额外技能] 按下 C ｜ 队列:', qBefore.length ? qBefore.map(x => x.id + 'x' + x.charges).join(', ') : '（空！）');
-    const used = castExtSkill({ player, enemy, camera: cameraFPV });
-    console.log('[额外技能] castExtSkill 返回:', used,
-      '｜ 剩余:', getExtSkills().map(x => x.id + 'x' + x.charges).join(', ') || '（空）');
+    if (state.onlineMode && state.onlineRole === 'hunter') {
+      // [联机·追捕者] C = 电弧，朝月城柳面朝方向释放
+      if (enemy) {
+        if (skillCd.arc > 0) {
+          console.log(`[联机] 电弧冷却中，剩余 ${skillCd.arc.toFixed(1)}s`);
+          return;
+        }
+        const dir = new THREE.Vector3(Math.sin(enemy.rotation.y), 0, Math.cos(enemy.rotation.y));
+        const ok = forceArc(enemy, dir, scene);
+        if (ok) skillCd.arc = SKILL_CD.arc;
+        console.log('[联机] C 电弧', ok ? '释放' : '被拒（正在释放中）');
+        // [联机] 广播给逃脱者：他能看到同样的预警线和电弧
+        if (ok && net.isLobbyConnected()) {
+          net.sendAction('arc', {
+            x: enemy.position.x, z: enemy.position.z,
+            dirX: dir.x, dirZ: dir.z
+          });
+        }
+      }
+    } else {
+      const qBefore = getExtSkills();
+      console.log('[额外技能] 按下 C ｜ 队列:', qBefore.length ? qBefore.map(x => x.id + 'x' + x.charges).join(', ') : '（空！）');
+      const used = castExtSkill({ player, enemy, camera: cameraFPV });
+      console.log('[额外技能] castExtSkill 返回:', used,
+        '｜ 剩余:', getExtSkills().map(x => x.id + 'x' + x.charges).join(', ') || '（空）');
+    }
   }
   // [新] F 键：集满蜜瓜后发射一颗，命中敌人即胜利
   //   一次机会：射出去就把计数清零（图标跟着暗回去），需要重新收集
@@ -584,8 +1640,28 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   if (input.keys['KeyA']) { moveDir.sub(rightVec); isMoving = true; }
   if (input.keys['KeyD']) { moveDir.add(rightVec); isMoving = true; }
 
-  // ---- 技能起手：要在朝向确定之后，否则冲刺方向会差一帧 ----
-  if (castSkill) tryCastSkill(player);
+  // ---- E 键 ----
+  //   单机：星见雅冲刺（原逻辑，未改动）
+  //   联机：月城柳切换落雷瞄准
+  if (castSkill) {
+    if (onlineHunter) {
+      // E = 大雷瞄准；开大雷时自动关掉小雷
+      state.aiming = !state.aiming;
+      if (state.aiming) state.aimingSmall = false;
+      setAimActive(state.aiming);
+      console.log(state.aiming ? '[联机] 大雷瞄准' : '[联机] 退出瞄准');
+    } else {
+      tryCastSkill(player);
+    }
+  }
+
+  // Q = 小雷瞄准（和大雷互斥，共用同一套白圈/光柱）
+  if (smallCast && onlineHunter) {
+    state.aimingSmall = !state.aimingSmall;
+    if (state.aimingSmall) state.aiming = false;
+    setAimActive(state.aimingSmall);
+    console.log(state.aimingSmall ? '[联机] 小雷瞄准' : '[联机] 退出瞄准');
+  }
 
   // ---- 玩家：普通移动（冲刺期间由 skill.js 接管，这里会自动跳过）----
   // 电弧减速：1 秒内线性恢复到正常速度
@@ -613,11 +1689,17 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
     //   4. 跑 / 站
     const am = ud.animMap;
     if (am) {
+      // 这个角色**实际**有没有在移动（联机测试里星见雅是静态占位 → 永远 false）
+      const animMoving = onlineHunter ? false : isMoving;
+
       let want;
       if (ud.jumpChargeTimer > 0) want = 'jumpStart';   // 蓄力中（还在地面）
       else if (!ud.isGrounded) want = 'jumpAir';
       else if (ud.jumpLandTimer > 0) want = 'jumpLand';
-      else if (isMoving) want = 'run';
+      // ⚠️ 必须用 animMoving 而不是 isMoving：
+      //   联机测试里星见雅是静态占位，她不动，但玩家在按 WASD 操作月城柳。
+      //   直接用 isMoving 会让星见雅播跑步动画（原地跑）。
+      else if (animMoving) want = 'run';
       else want = 'zhanli';
 
       // 动画缺失时逐级回退，最后退回站立（保证任何时候都有动作）
@@ -640,10 +1722,130 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   // [新] 蜜瓜自转（和 HUD 上的蜜瓜一致的手感）。必须在 mixer.update 之后 ——
   //   否则骨骼动画会把这个旋转覆盖掉。
   if (player.userData.melonMesh) player.userData.melonMesh.rotation.y += dt * 0.8;
-  updatePlayer(dt, player, moveDir, isMoving, speed, input.yaw);
+  if (onlineHunter) {
+    // [联机] 追捕者位：星见雅是静态占位，不读输入
+    //   ⚠️ 不能传 player.rotation.y —— updatePlayer 内部会写
+    //      player.rotation.y = yaw - π + modelRotationY，
+    //      传自身当前值进去会每帧再减一次 π，模型越转越快（看起来像重影）。
+    //      这里固定传一个不变的角度。
+    updatePlayer(dt, player, _zeroDir, false, 0, Math.PI - CONFIG.player.modelRotationY, true);
+  } else {
+    updatePlayer(dt, player, moveDir, isMoving, speed, yawForPlayer);
+  }
+
+  // ---- [联机·网络] 上报自己 / 应用远端 ----
+  if (state.onlineMode && net.isLobbyConnected()) {
+    // 上报（按 sendHz 限频）
+    state.netSendAcc += dt;
+    const interval = 1 / ((CONFIG.net && CONFIG.net.sendHz) || 20);
+    if (state.netSendAcc >= interval) {
+      state.netSendAcc = 0;
+      const act = isMoving ? 'run' : 'idle';
+      // pitch：必须用**相机实际用的值**，不是原始 input.pitch。
+      //   追捕者相机把抬头夹到 maxPitchUpDeg（默认 10°），
+      //   直接上报 input.pitch 会让别人看到他能一直往上抬。
+      let pitchToSend = input.pitch;
+      if (state.onlineRole === 'hunter') {
+        const upLimit = (CONFIG.online.hunter.maxPitchUpDeg || 10) * Math.PI / 180;
+        pitchToSend = Math.min(input.pitch, upLimit);
+      }
+      if (onlineHunter && enemy) {
+        if (!state._posLogged) { state._posLogged = 1; console.log('[联机] 开始上报位置'); }
+        const spd = CONFIG.online.hunter.speed * (enemy.userData.slowMultiplier || 1);
+        net.sendPos(enemy.position.x, enemy.position.y, enemy.position.z, enemy.rotation.y, act, pitchToSend, spd);
+      } else {
+        net.sendPos(player.position.x, player.position.y, player.position.z, player.rotation.y, act, pitchToSend, state.currentSpeed || CONFIG.online.escape.speed);
+      }
+    }
+
+    // 应用远端位置到真实模型（带插值和动画）
+    // 不按时间清理：切后台 / 暂停都会让位置流短暂中断，
+    // 真掉线由服务端发 peerLeave 处理（见下方 live 检查）
+
+    // 屏幕上的调试提示（不用开控制台）
+    {
+      let hud = document.getElementById('netDebug');
+      if (!hud) {
+        hud = document.createElement('div');
+        hud.id = 'netDebug';
+        hud.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:50;'
+          + 'font:12px/1.5 monospace;color:#cfe2ff;background:rgba(10,16,26,.72);'
+          + 'padding:6px 10px;border-radius:6px;pointer-events:none;white-space:pre';
+        document.body.appendChild(hud);
+      }
+      const arr = [...net.getPeers().entries()];
+      hud.textContent = arr.length
+        ? arr.map(([id, p]) => `远端 ${id.slice(0,4)} ${p.seat}\n  ${p.pos ? p.pos.x.toFixed(1)+','+p.pos.z.toFixed(1) : '无位置'}  ${p.act||''}`).join('\n')
+        : '远端 0 人';
+    }
+
+    // 每 2 秒报告一次远端状态（便于确认同步是否在跑）
+    state._peerLogAcc = (state._peerLogAcc || 0) + dt;
+    if (state._peerLogAcc >= 2) {
+      state._peerLogAcc = 0;
+      const list = [...net.getPeers().entries()]
+        .map(([id, p]) => `${id.slice(0, 6)}${p.pos ? `(${p.pos.x.toFixed(1)},${p.pos.z.toFixed(1)})` : '(无位置)'}`);
+      console.log('[联机] 远端 ' + (list.length ? list.join(' ') : '0 个'));
+    }
+    for (const [id, p] of net.getPeers()) {
+      if (!p.pos) continue;
+
+      let av = remoteAvatars.get(id);
+      if (!av) {
+        av = createRemoteAvatar(p.seat === 'hunter' ? 'hunter' : 'escape');
+        if (!av) continue;
+        remoteAvatars.set(id, av);
+        av.position.set(p.pos.x, p.pos.y, p.pos.z);
+        console.log('[联机] 远端玩家出现', id, p.seat);
+      }
+
+      // 插值：远端 20Hz 上报，直接赋值会一顿一顿的
+      _remotePos.set(p.pos.x, p.pos.y, p.pos.z);
+      av.position.lerp(_remotePos, Math.min(1, dt * 14));
+      av.rotation.y = p.yaw;
+
+      // 动画：act === 'run' → 跑步，否则待机
+      if (av.userData.mixer) {
+        const moving = p.act === 'run';
+        if (av.userData.runA) av.userData.runA.setEffectiveWeight(moving ? 1 : 0);
+        if (av.userData.idleA) av.userData.idleA.setEffectiveWeight(moving ? 0 : 1);
+        av.userData.mixer.update(dt);
+      }
+
+      // 头部俯仰：写"基线 - pitch"（绝对值，不用 += 累加）
+      //   减号原因：第三方观察时头骨的 X 轴和第一人称相机是反向的 ——
+      //   直接用 + 会出现"我低头、对面看我抬头"。
+      if (av.userData.headBone) {
+        av.userData.headBone.rotation.x = (av.userData.baseHeadX || 0) - (p.pitch || 0);
+      }
+    }
+
+    // 已经不在 peer 列表里的远端（掉线/离开）→ 把模型也删掉，
+    // 否则会留下一个"卡在原地不动"的假人。
+    const live = net.getPeers();
+    for (const [id, obj] of remoteAvatars) {
+      if (live.has(id)) continue;
+      scene.remove(obj);
+      obj.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) {
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material.dispose();
+        }
+      });
+      remoteAvatars.delete(id);
+      console.log('[联机] 远端离开，模型已移除', id.slice(0, 4));
+    }
+  }
+
+  // [联机] 投降投票
+  if (state.onlineMode) updateVote(dt);
+
+  // [联机测试] 克隆出来的星见雅：只推进待机动画
+  if (escapeClones.length) updateEscapeClones(dt);
 
   // ---- 技能：冲刺位移 + 冷却倒计时 ----
-  updateSkill(dt, player);
+  if (!onlineHunter) updateSkill(dt, player);   // 只有追捕者位才冻结星见雅技能
 
   // [新] 体力恢复（落地 1 秒后开始，每 0.1 秒 +1）
   updateStamina(dt, player.userData.isGrounded);   // 空中不回体力
@@ -679,14 +1881,37 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   // 时停球没扫到敌人时，敌人照常行动（球外的世界不受影响）
   const enemyFrozen = frozen && isFrozenAt(enemy.position.x, enemy.position.z);
   if (!enemyFrozen) {
-    updateEnemy(dt, enemy, player.position, { onCaught });
+    if (onlineHunter) {
+      // [联机] 玩家操控月城柳：不走 AI，自己写移动/转向
+      controlHunter(dt, moveDir, isMoving);
+    } else if (!state.onlineMode) {
+      updateEnemy(dt, enemy, player.position, { onCaught });
+    } else {
+      // [联机] 逃脱者位：AI 追捕者不移动、不追人，但播待机动画（站在那儿不能像雕像）
+      const ud = enemy.userData || {};
+      if (ud.mixer) {
+        const runA = ud.mainAction;
+        const idleA = ud.idleAction;
+        if (idleA) {
+          if (!idleA.enabled) { idleA.enabled = true; idleA.play(); }
+          idleA.setEffectiveWeight(1);
+          idleA.setEffectiveTimeScale(1);
+        }
+        if (runA) runA.setEffectiveWeight(0);
+        ud.mixer.update(dt);
+      }
+    }
     // [新] 困难模式「电弧」：自动释放，冷却 20s
     updateEnemyBuff(dt, enemy, player, scene, (mul, sec) => {
       state.arcSlowMul = mul;
       state.arcSlowTimer = sec;
-    });
+    }, !state.onlineMode);   // 联机：手动按 C 才放
   }
-  if (state.mode !== 'playing') return;   // 上面可能已经切成 gameover 了
+  // [联机] 暂停只断"我的操作"，世界（障碍/道具/落雷/天气）照常推进；
+  // 死亡判定另有 `mode !== 'playing'` 守卫，暂停时不会莫名其妙判负。
+  const worldActive = state.mode === 'playing'
+    || (state.onlineMode && state.mode === 'paused');
+  if (!worldActive) return;   // 上面可能已经切成 gameover 了
 
   // 注：这里原来有一句 resolvePlayerEnemyOverlap(...)，已在代码体检中确认是死代码并删除，
   //     原因见 enemy.js 文件末尾的说明。（当前规则是"碰到即死"，不需要推开玩家。）
@@ -722,9 +1947,13 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   //   ② 图标计数：**只有发金光（金色）的那个**才 +1（需求指定）
   // [新] 时停期间**仍然可以拾取蜜瓜**（只是蜜瓜不再自转、金光不脉动）
   {
-    const { picked, pickedGolden } = updateItems(dt, scene, player.position, frozen);
+    const { picked, pickedGolden, pickedPositions } = updateItems(dt, scene, player.position, frozen);
     if (picked > 0) {
       state.boostTimer = CONFIG.player.boostDurationSec;
+      // [联机] 告诉别人"这些蜜瓜被吃掉了"（位置唯一，无需索引）
+      if (state.onlineMode && net.isLobbyConnected()) {
+        for (const pos of pickedPositions) net.sendAction('melonTaken', { x: pos.x, z: pos.z });
+      }
     }
     if (pickedGolden > 0) {
       state.melonCount += pickedGolden;
@@ -749,14 +1978,32 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
   // 放在最后，这样命中判定用的是本帧玩家移动完之后的位置
   // [新] 时停：落雷打在玩家脚下，所以**玩家在球内时才冻结**（球扫过来才停）
   const lightningFrozen = frozen && isFrozenAt(player.position.x, player.position.z);
-  if (!lightningFrozen) updateLightning(dt, {
-    playerPosition: player.position,
-    moveDir,
-    isMoving,
-    playerYaw: player.rotation.y,
-    onHit: onLightningHit,
-    onSecondaryHit
-  });
+  if (!lightningFrozen) {
+    // [联机] 落雷改由玩家手动释放：施法者是月城柳，且禁用自动计时
+    if (state.onlineMode && enemy) {
+      // 联机两条视角判定对象不同：
+      //   · 追捕者视角：判定"自己"（月城柳），不能被自己的雷劈 → 回调留空
+      //   · 逃脱者视角：判定"自己"（星见雅），命中要减速 / 小雷要加 E 冷却
+      const hunterView = state.onlineRole === 'hunter';
+      updateLightning(dt, {
+        playerPosition: hunterView ? enemy.position : player.position,
+        moveDir,
+        isMoving: false,
+        playerYaw: hunterView ? enemy.rotation.y : player.rotation.y,
+        onHit: hunterView ? () => {} : onLightningHit,
+        onSecondaryHit: hunterView ? () => {} : onSecondaryHit
+      }, false);
+    } else {
+      updateLightning(dt, {
+        playerPosition: player.position,
+        moveDir,
+        isMoving,
+        playerYaw: player.rotation.y,
+        onHit: onLightningHit,
+        onSecondaryHit
+      });
+    }
+  }
 
   // ---- 天气：纯表现层的每帧更新（雨丝下落 / 水波扩散 / 雪花飘 / 雪地踩踏恢复）----
   // 用 player.position 当"镜头所在" —— 现在只有第一人称，两者本来就在同一个点，
@@ -774,6 +2021,7 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot) {
 // ===================== 主循环 =====================
 function animate() {
   requestAnimationFrame(animate);
+  renderSpeedPanel();
   if (!player || !enemy) return;
 
   timer.update();
@@ -796,6 +2044,7 @@ function animate() {
   const extCast = consumeExtSkillKey();
   const extCycle = consumeExtSkillCycle();
   const melonShoot = consumeMelonShoot();
+  const smallCast = consumeSmallSkill();   // [联机] Q 小雷瞄准
 
   // ---- P：显示/隐藏坐标（开关 = CONFIG.game.debugKeyCoord，当前是【关】）----
   // 导入 3D 地图后，"地图边界在哪"这件事没法凭空知道。
@@ -818,20 +2067,65 @@ function animate() {
     setTipVisible(state.showHelp);
   }
 
-  // 只有 playing 推进世界。菜单 / 暂停 / 结束状态下，一切冻结。
-  if (state.mode === 'playing') {
-    updateWorld(dt, castSkill, extCast, extCycle, melonShoot);
+  // [联机] 多人游戏里"暂停"只等于**我自己不做操作**，世界照常运行：
+  //   敌人移动、克隆体、落雷、投票计时、存活时间全部继续。
+  //   本地输入由 input.frozen 封锁 → 我的角色只会站着播待机。
+  //   单机仍是原来的规则：暂停 = 整个世界冻结。
+  // 准备卡阶段：只推进"AI 选技能/就绪"的计时，世界不动
+  if (state.mode === 'ready') updateReady(dt);
+
+  const worldRunning = state.mode === 'playing'
+    || (state.onlineMode && state.mode === 'paused');
+
+  // [联机] 暂停时也要发一次心跳位置，否则对方 10 秒后把我当成掉线，模型会卡住
+  if (state.onlineMode && net.isLobbyConnected() && state.mode === 'paused') {
+    state.netSendAcc += dt;
+    if (state.netSendAcc >= 1) {
+      state.netSendAcc = 0;
+      let pPitch = input.pitch;
+      if (state.onlineRole === 'hunter') {
+        const lim = (CONFIG.online.hunter.maxPitchUpDeg || 10) * Math.PI / 180;
+        pPitch = Math.min(input.pitch, lim);
+      }
+      if (state.onlineRole === 'hunter' && enemy) {
+        net.sendPos(enemy.position.x, enemy.position.y, enemy.position.z, enemy.rotation.y, 'idle', pPitch,
+          CONFIG.online.hunter.speed * (enemy.userData.slowMultiplier || 1));
+      } else {
+        net.sendPos(player.position.x, player.position.y, player.position.z, player.rotation.y, 'idle', pPitch,
+          state.currentSpeed || CONFIG.online.escape.speed);
+      }
+    }
+  }
+
+  if (worldRunning) {
+    updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast);
   }
 
   // 相机和阴影始终更新：冻结时物体本来就不动，画面是静止的，
   // 这样也顺手解决了"菜单界面第一帧该怎么取景"的问题。
   // [改] updateCamera 直接返回它该用的相机，main.js 不再自己判断用哪个。
-  const activeCamera = updateCamera({
-    player,
-    yaw: input.yaw,
-    pitch: input.pitch,
-    headBound: isCameraBound()
-  });
+  // 玩家相机：完全保持原有逻辑（切视角时也不碰它，避免污染玩家状态）
+  // [联机] 只更新月城柳的相机，**完全不碰玩家相机**。
+  //   ⚠️ updateCamera 在 headBound 模式下每帧写
+  //      player.userData.headBone.rotation.x = 基线 - pitch，
+  //      联机时若还调用它，星见雅的头就会跟着月城柳的鼠标一起上下转
+  //      —— 这正是"两个人同时转头"的原因。联机里星见雅是静态占位，头必须冻结。
+  let activeCamera;
+  // [联机] 追捕者位才用月城柳相机；逃脱者位和单机一样用星见雅相机
+  const hunterView = state.onlineMode
+    ? state.onlineRole === 'hunter'
+    : state.viewTarget === 'enemy';
+
+  if (hunterView && enemy) {
+    activeCamera = updateEnemyCamera(enemy, player);
+  } else {
+    activeCamera = updateCamera({
+      player,
+      yaw: input.yaw,
+      pitch: input.pitch,
+      headBound: isCameraBound()
+    });
+  }
   updateSun(player.position);
   // [阶段 0] 把太阳方向和雾同步给自研材质（天气会改这两样，必须每帧刷）
   syncStyleUniforms(scene, dirLight, ambientLight);
@@ -880,16 +2174,74 @@ function animate() {
     renderer.render(scene, activeCamera);
   }
 
-  // ---- 调试：右上角俯视小窗 ----
-  if (CONFIG.game.debugTopView && player) {
+  // ---- [联机] 落雷瞄准：白圈 + 落点光柱 ----
+  if (state.onlineMode && state.onlineRole === 'hunter' && (state.aiming || state.aimingSmall) && enemy) {
+    state.aimPoint = updateAim(enemyCam, enemy.position, heightAt);
+  } else if (state.aimPoint) {
+    state.aimPoint = null;
+  }
+
+  // 冷却计时（联机追捕者）
+  if (state.onlineMode) tickSkillCooldown(dt);
+
+  // ---- [联机] 技能条状态 ----
+  if (state.onlineMode) {
+    const osE = document.getElementById('osE');
+    const osESub = document.getElementById('osESub');
+    const osC = document.getElementById('osC');
+    const osCSub = document.getElementById('osCSub');
+
+    const osQ = document.getElementById('osQ');
+    const osQSub = document.getElementById('osQSub');
+
+    if (osE) osE.classList.toggle('active', state.aiming);
+    if (osE) osE.classList.toggle('cooling', skillCd.lightning > 0);
+    if (osESub) {
+      osESub.textContent = skillCd.lightning > 0
+        ? `${skillCd.lightning.toFixed(0)}s`
+        : (state.aiming ? '瞄准中' : '点击切换');
+    }
+
+    if (osQ) osQ.classList.toggle('active', state.aimingSmall);
+    if (osQ) osQ.classList.toggle('cooling', skillCd.small > 0);
+    if (osQSub) {
+      osQSub.textContent = skillCd.small > 0
+        ? `${skillCd.small.toFixed(0)}s`
+        : (state.aimingSmall ? '瞄准中' : '点击切换');
+    }
+
+    if (osC && osCSub) {
+      const st = getArcState();
+      const busy = st.phase !== 'idle';
+      const cooling = busy || skillCd.arc > 0;
+      osC.classList.toggle('cooling', cooling);
+      osCSub.textContent = busy
+        ? (st.phase === 'travel' ? '释放中' : '准备中')
+        : (skillCd.arc > 0 ? `${skillCd.arc.toFixed(0)}s` : '');
+    }
+  }
+
+  // ---- 右上角俯视小窗 ----
+  //   单机：调试开关打开时跟随星见雅（原行为）
+  //   联机：**自动开启**，跟随当前操控的角色（月城柳）
+  const showTop = CONFIG.game.debugTopView || state.onlineMode;
+  if (showTop && player) {
     const pw = CONFIG.game.debugTopViewSize || 300;
     const ph = Math.round(pw * 0.75);
     const margin = 16;
     const px = window.innerWidth - pw - margin;
-    const py = window.innerHeight - ph - margin;   // gl 视口原点在左下角
+    const py = window.innerHeight - ph - margin;   // gl 原点在左下角 → 这里是右上角
 
-    topCam.position.set(player.position.x, player.position.y + 2.5, player.position.z);
-    topCam.lookAt(player.position.x, player.position.y + 0.5, player.position.z);
+    // 追捕者位看月城柳，逃脱者位看自己（星见雅）
+    const tgt = (state.onlineMode && state.onlineRole === 'hunter' && enemy) ? enemy : player;
+    topCam.position.set(tgt.position.x, tgt.position.y + 2.5, tgt.position.z);
+    topCam.lookAt(tgt.position.x, tgt.position.y + 0.5, tgt.position.z);
+
+    // ⚠️ 第一人称会隐藏操控角色自己的模型（不然相机在模型内部看到内壁），
+    //    但俯视小窗**必须看得到自己** —— 它就是用来看走位和朝向的。
+    //    所以渲染小窗这一下临时显示，渲染完立刻恢复。
+    const wasVisible = tgt.visible;
+    tgt.visible = true;
 
     renderer.setScissorTest(true);
     renderer.setViewport(px, py, pw, ph);
@@ -897,6 +2249,8 @@ function animate() {
     renderer.render(scene, topCam);
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
+    tgt.visible = wasVisible;
   }
 }
 
@@ -980,10 +2334,72 @@ function addStyleTestCube(sceneRef, playerRef) {
 async function initGame() {
   try {
     initWorld();
+    initAim(scene);   // 落雷瞄准的白圈/光柱（scene 必须先建好）
     setCameraAspect(window.innerWidth, window.innerHeight);
     initPostFX(renderer);                      // [新] 后处理（辉光 + 色彩分级）
-    onResize((w, h) => { setCameraAspect(w, h); resizePostFX(w, h); });
+    onResize((w, h) => {
+      setCameraAspect(w, h);
+      enemyCam.aspect = w / h;          // 敌人相机独立，也要跟着窗口变
+      enemyCam.updateProjectionMatrix();
+      resizePostFX(w, h);
+    });
     initInput(renderer.domElement);
+
+    // ---- [联机] 落雷的鼠标释放 ----
+    //   左键：在光柱位置释放（只有当瞄准点落在白圈内才有效）
+    //   右键：和单机一样用自动落点释放
+    //   只在"联机 + 瞄准中 + 正在游玩"时响应，其他情况一律放过。
+    renderer.domElement.addEventListener('mousedown', (e) => {
+      // 大雷（aiming）和小雷（aimingSmall）都要放行
+      if (!state.onlineMode || !(state.aiming || state.aimingSmall) || state.mode !== 'playing') return;
+      if (!document.pointerLockElement) return;
+
+      const ctx = {
+        playerPosition: enemy ? enemy.position : player.position,
+        moveDir: new THREE.Vector3(),
+        isMoving: false,
+        playerYaw: enemy ? enemy.rotation.y : 0,
+        onHit: () => {},
+        onSecondaryHit: () => {}
+      };
+
+      const isSmall = state.aimingSmall;
+      // 联机大雷不带侧雷（小雷由玩家用 Q 单独放）
+      const castAt = (x, z) => {
+        // 冷却中直接拒绝
+        const cdKey = isSmall ? 'small' : 'lightning';
+        if (skillCd[cdKey] > 0) {
+          console.log(`[联机] ${isSmall ? '小雷' : '落雷'}冷却中，剩余 ${skillCd[cdKey].toFixed(1)}s`);
+          return false;
+        }
+        const ok = isSmall ? forceSmallAt(ctx, x, z) : forceCastAt(ctx, x, z, false);
+        if (ok) skillCd[cdKey] = SKILL_CD[cdKey];
+        // [联机] 放成功就广播，让逃脱者那边也看到同样的预警圈和闪电
+        if (ok && net.isLobbyConnected()) {
+          net.sendAction(isSmall ? 'lightningSmall' : 'lightning', { x, z });
+        }
+        return ok;
+      };
+      const tag = isSmall ? '小雷' : '大雷';
+
+      if (e.button === 0) {
+        // 左键：指定落点
+        if (!state.aimPoint) {
+          console.log('[联机] 瞄准点不在白圈内，忽略左键');
+          return;
+        }
+        const ok = castAt(state.aimPoint.x, state.aimPoint.z);
+        console.log(`[联机] 左键${tag}`, ok ? '成功' : '被拒（正在释放中）',
+          `@ (${state.aimPoint.x.toFixed(1)}, ${state.aimPoint.z.toFixed(1)})`);
+        e.preventDefault();
+      }
+      // [改] 右键自动锁定已取消：追捕者的落雷/小雷只能左键瞄准释放
+    });
+
+    // 右键菜单在游戏里要屏蔽，否则右键会弹出浏览器菜单
+    renderer.domElement.addEventListener('contextmenu', (e) => {
+      if (state.onlineMode) e.preventDefault();
+    });
 
     // ---- 导入 3D 地图（最耗时的一步，放最前面并显示进度）----
     // 六分街这个 glb 有 154 MB，本地解析约 2 秒，但真实网络下载要 12 秒~2.6 分钟，
@@ -1030,6 +2446,10 @@ async function initGame() {
     await initItems();
     refreshItems(scene);
     initObstacles(scene);
+  // [联机] 撞碎障碍物 → 广播给房里其他人
+  setObstacleBreakHandler(({ x, z }) => {
+    if (state.onlineMode && net.isLobbyConnected()) net.sendAction('obstacleBreak', { x, z });
+  });
     initLightning(scene);
     initWeather(scene);        // [新] 天气系统（只准备，不生效；开局时 applyRandomWeather 才开）
 
@@ -1097,6 +2517,397 @@ async function initGame() {
         renamingSlot = null;
         renderSlots(listSlots());
       },
+      // ---- 联机大厅 ----
+      openLobby: () => {
+        lobbyPage = 1;
+        // [联机·网络] 进大厅就连服务端，拿到跨浏览器的房间列表
+        if (CONFIG.net && CONFIG.net.enabled && !net.isLobbyConnected()) {
+          net.connectLobby(null, {
+            rooms: () => refreshLobby(),
+            room: (room) => {
+              if (!room) return;
+              // 已经离开房间：迟到的房间推送一律忽略
+              if (lobbyLeft) return;
+
+              // 准备阶段：只刷新准备卡
+              if (state.mode === 'ready') {
+                syncReadyFromServer(room);
+                return;
+              }
+
+              // 已经在游戏里（含暂停/结算）：房间数据变化只更新缓存，绝不切界面。
+              //   否则开局后服务端一推 room，玩家就被踢回房间卡片。
+              if (state.mode === 'playing' || state.mode === 'paused' || state.mode === 'gameover') {
+                currentRoomId = room.id;
+                return;
+              }
+
+              currentRoomId = room.id;
+              renderRoom(room);
+              setMode('room');
+            },
+            surrender: (m) => {
+              // 对方投降 → 我直接胜利
+              if (state.mode !== 'playing') return;
+              console.log('[联机] 对方投降 → 我方胜利');
+              state.result = 'win';
+              state.loseReason = null;
+              setMode('gameover');
+            },
+            action: (m) => {
+              // 远端事件：目前只处理蜜瓜拾取
+              if (m.kind === 'melonTaken' && m.data) {
+                removeItemAt(m.data.x, m.data.z, scene);
+              } else if (m.kind === 'obstacleBreak' && m.data) {
+                breakObstacleAt(m.data.x, m.data.z);
+              } else if (m.kind === 'arc' && m.data) {
+                // 远端追捕者放电弧：本地用他的位置 + 方向播一遍
+                const fake = { position: new THREE.Vector3(m.data.x, 0, m.data.z) };
+                const d = new THREE.Vector3(m.data.dirX || 0, 0, m.data.dirZ || 0);
+                forceArc(fake, d, scene);
+              } else if ((m.kind === 'lightning' || m.kind === 'lightningSmall') && m.data) {
+                // 远端追捕者放的雷：在本地播一遍（警告圈 + 闪电），逃脱者能看见并躲开
+                const ctx2 = {
+                  playerPosition: player ? player.position : new THREE.Vector3(),
+                  moveDir: new THREE.Vector3(),
+                  isMoving: false,
+                  playerYaw: 0,
+                  onHit: onLightningHit,        // 被远端追捕者的雷劈中 → 减速（lethal=false 不判负）
+                  onSecondaryHit: onSecondaryHit
+                };
+                if (m.kind === 'lightningSmall') forceSmallAt(ctx2, m.data.x, m.data.z);
+                else forceCastAt(ctx2, m.data.x, m.data.z, false);
+              }
+            },
+            swapRequest: (m) => {
+              // 有人要和我换位：弹窗问
+              showConfirm('换位申请', `${m.fromName} 想和你交换位置，同意吗？`, () => {
+                net.resolveSwapReq(m.fromId, true);
+                // 座位变化由服务端广播 room 驱动渲染
+              }, () => {
+                net.resolveSwapReq(m.fromId, false);
+              });
+            },
+            swapResult: (m) => {
+              if (m.accepted) {
+                showNotice('换位成功', `「${m.byName}」同意了你的申请`);
+              } else {
+                showNotice('对方拒绝交换', `「${m.byName}」拒绝了你的换位申请`);
+              }
+            },
+            enterReady: (room) => {
+              console.log('[联机] 收到 enterReady，玩家数', room && room.players ? room.players.length : 'null');
+              // 房主发起准备：所有人切到准备卡
+              if (!room) return;
+              state.onlineRole = (room.players.find((p) => p.isSelf) || {}).seat === 'hunter'
+                ? 'hunter' : 'escape';
+              syncReadyFromServer(room);
+              setMode('ready');
+              console.log('[联机] 进入准备阶段');
+            },
+            startGame: (msg) => {
+              // 服务端判定全员就绪 → 大家一起开局
+              const me = (msg.players || []).find((p) => p.id === net.getLobbySelfId())
+                || (msg.players || []).find((p) => !p.isSelf && p.seat === state.onlineRole);
+              const isHunter = me ? me.seat === 'hunter' : state.onlineRole === 'hunter';
+              const escapes = (msg.players || []).filter((p) => p.seat === 'escape').length || 1;
+              // ⚠️ 地图必须用服务端下发的确定值（房间设成"随机"时，服务端开局那刻才抽）
+              const cached = net.getRoomCache(currentRoomId);
+              const room = {
+                id: currentRoomId,
+                map: msg.map || (cached && cached.map) || 'random',
+                players: cached ? cached.players : []
+              };
+              const list = (msg.players || []).map((p) => ({
+                name: p.name,
+                isSelf: p.id === net.getLobbySelfId(),
+                isBot: /^AI/.test(p.name),
+                isHunter: p.seat === 'hunter',
+                skill: p.skill,
+                ready: true
+              }));
+              console.log('[联机] 服务端下发开局', { isHunter, escapes, goldenIndex: msg.goldenIndex });
+              // 金色蜜瓜：所有人用同一个索引
+              setGoldenIndex(Number.isInteger(msg.goldenIndex) ? msg.goldenIndex : -1);
+              beginOnlineMatch(isHunter, escapes, room, list);
+            },
+            error: (msg) => showNotice('联机提示', msg)
+          }).catch((err) => {
+            console.warn('[联机] 大厅连接失败：', err && err.message);
+            // 让用户一眼看到：连不上服务端时会退回本地模式（只能看到自己建过的房间）
+            showNotice('无法连接联机服务',
+              `请确认已运行 node server/index.js\n（${err && err.message ? err.message : '连接失败'}）`);
+            refreshLobby();
+          });
+        }
+        refreshLobby();
+        setMode('lobby');
+      },
+      createRoom: () => {
+        // [联机·网络] 房间建在服务端，别的浏览器才能看到
+        if (net.isLobbyConnected()) {
+          // ⚠️ 不传回调：统一交给 openLobby 里那个带"模式判断"的监听器，
+          //    否则这里传的简化回调会把 it 覆盖掉，导致准备阶段被强制切回房间界面。
+          lobbyLeft = false;
+          net.createRoomReq('玩家1');
+          return;
+        }
+        const r = createRoom('玩家1');
+        if (!r.ok) {
+          showNotice('房间已满', '大厅最多 60 个房间，请先删掉一些');
+          return;
+        }
+        currentRoomId = r.id;
+        const j = joinRoom(r.id, '');
+        if (!j.ok) {
+          showNotice('无法进入', '房间创建失败');
+          return;
+        }
+        renderRoom(j.room);
+        setMode('room');
+      },
+      enterRoom: (id) => {
+        if (net.isLobbyConnected()) {
+          lobbyLeft = false;
+          net.joinRoomReq(id, '');   // 同理：不传回调
+          return;
+        }
+        const r = joinRoom(id, '玩家1');
+        if (!r.ok) {
+          if (r.reason === 'full') {
+            showNotice('人数已满', '这个房间已经有 5 名玩家了');
+          } else {
+            showNotice('房间不存在', '这个房间可能已经被解散');
+          }
+          refreshLobby();
+          return;
+        }
+        currentRoomId = id;
+        renderRoom(r.room);
+        setMode('room');
+      },
+      nextPage: () => {
+        const max = totalPages();
+        lobbyPage = Math.min(max, lobbyPage + 1);
+        refreshLobby();
+      },
+      prevPage: () => {
+        lobbyPage = Math.max(1, lobbyPage - 1);
+        refreshLobby();
+      },
+      firstPage: () => {
+        lobbyPage = 1;
+        refreshLobby();
+      },
+      searchRoom: () => {
+        const inp = document.getElementById('roomSearchInput');
+        const id = (inp ? inp.value : '').trim();
+        if (!/^\d{6}$/.test(id)) {
+          showNotice('请输入房间号', '房间号是 6 位数字');
+          return;
+        }
+        const r = searchRoomData(id);
+        if (!r.found) {
+          showNotice('未搜到该房间', `没有找到房间号 ${id}`);
+          return;
+        }
+        lobbyPage = r.page;
+        refreshLobby();
+      },
+      pickSeat: (seat) => {
+        if (net.isLobbyConnected()) { net.setSeatReq(seat); return; }
+        if (!currentRoomId) return;
+        const r = switchSeat(currentRoomId, seat);
+        if (!r.ok) {
+          if (r.reason === 'seat-full') showNotice('座位已满', '换一个位置试试');
+          return;
+        }
+        renderRoom(getRoom(currentRoomId));
+      },
+      renameSelf: () => {
+        if (!currentRoomId) return;
+        if (net.isLobbyConnected()) {
+          // 网络模式下名字由服务端保管：先问当前名，再用输入框改
+          const room = net.getRoomCache(currentRoomId);
+          const me = room && room.players.find((p) => p.isSelf);
+          showPrompt('修改名称', (me && me.name) || '玩家1', 6, (v) => {
+            if (v && v.trim()) net.renameReq(v);
+          });
+          return;
+        }
+        const room = getRoom(currentRoomId);
+        const me = room && room.players.find((p) => p.isSelf);
+        if (!me) return;
+        showPrompt('修改名称', me.name, 6, (v) => {
+          if (!v || !v.trim()) return;
+          renameSelf(currentRoomId, v);
+          renderRoom(getRoom(currentRoomId));
+        });
+      },
+      leaveRoom: () => {
+        if (net.isLobbyConnected()) {
+          lobbyLeft = true;
+          net.leaveRoomReq();
+          currentRoomId = null;
+          lobbyPage = 1;
+          refreshLobby();
+          setMode('lobby');
+          return;
+        }
+        clearTimeout(swapTimer);
+        clearTimeout(swapHardTimer);
+        swapTimer = null;
+        swapHardTimer = null;
+        clearSwapState();
+        if (currentRoomId) {
+          const r = leaveRoom(currentRoomId);
+          if (r && r.destroyed) console.log('[联机] 房间已销毁（没有其他玩家）');
+        }
+        currentRoomId = null;
+        lobbyPage = 1;
+        refreshLobby();
+        setMode('lobby');
+      },
+      roomSettings: (patch) => {
+        if (!currentRoomId) return;
+        if (net.isLobbyConnected()) {
+          net.roomSettingsReq(patch);   // 服务端改 + 广播，所有人实时更新
+          return;
+        }
+        updateRoomSettings(currentRoomId, patch);
+        renderRoom(getRoom(currentRoomId));
+      },
+      requestSwap: (targetId) => {
+        if (!currentRoomId) return;
+
+        // [联机·网络] 申请发给服务端，由对方的客户端弹窗回应
+        if (net.isLobbyConnected()) {
+          net.requestSwapReq(targetId);
+          return;
+        }
+
+        const r = requestSwapData(currentRoomId, targetId);
+        if (!r.ok) {
+          if (r.reason === 'cooldown') {
+            showNotice('申请太频繁', `请等待 ${Math.ceil(r.left / 1000)} 秒后再申请`);
+          } else if (r.reason === 'busy') {
+            showNotice('当前玩家处于被申请状态', '无法再次收到申请');
+          }
+          return;
+        }
+
+        // 单机模拟：AI 在 2~3.5 秒后随机答复（70% 同意）
+        //   ⚠️ 不弹"已发送"卡片 —— 弹了会挡住后面的结果卡，玩家要点两次。
+        //      同意时座位直接互换（界面上看得出来），拒绝时才弹卡。
+        clearTimeout(swapTimer);
+        swapTimer = setTimeout(() => {
+          if (!currentRoomId) return;
+          const accept = Math.random() < 0.7;
+          const res = resolveSwap(currentRoomId, accept);
+          renderRoom(getRoom(currentRoomId));
+          if (res.ok && !res.accepted) {
+            showNotice('对方拒绝交换', `「${res.targetName}」拒绝了你的换位申请`);
+          }
+        }, 2000 + Math.random() * 1500);
+
+        // 6 秒兜底：AI 卡住没答复就按自动拒绝处理
+        clearTimeout(swapHardTimer);
+        swapHardTimer = setTimeout(() => {
+          if (!currentRoomId) return;
+          const res = resolveSwap(currentRoomId, false);
+          if (res.ok && !res.accepted) {
+            renderRoom(getRoom(currentRoomId));
+            showNotice('对方未响应', `「${res.targetName}」没有回应，已自动拒绝`);
+          }
+        }, SWAP_TIMEOUT_MS);
+      },
+      addBots: () => {
+        if (net.isLobbyConnected()) { net.addBotsReq(4); return; }
+        if (!currentRoomId) return;
+        const r = addBotsToEscape(currentRoomId, 4);
+        if (!r.ok) {
+          if (r.reason === 'full') showNotice('逃脱者已满', '逃脱者区最多 4 人');
+          return;
+        }
+        renderRoom(getRoom(currentRoomId));
+      },
+      startOnline: () => {
+        if (!currentRoomId) {
+          showNotice('不在房间里', '请先创建或进入一个房间');
+          return;
+        }
+        // [联机·网络] 房间数据在服务端；本地模拟时读 localStorage
+        const room = net.isLobbyConnected()
+          ? net.getRoomCache(currentRoomId)
+          : getRoom(currentRoomId);
+        if (!room || !room.players) {
+          showNotice('房间已失效', '这个房间可能已经被解散，请返回大厅');
+          return;
+        }
+
+        const escapes = room.players.filter((p) => p.seat === 'escape').length;
+        const hunters = room.players.filter((p) => p.seat === 'hunter').length;
+
+        // 至少 1 个逃脱、1 个追捕才能开
+        if (!escapes || !hunters) {
+          showNotice('阵容不完整',
+            `当前 逃脱者 ${escapes} 人 · 追捕者 ${hunters} 人\n需要至少各 1 人`);
+          return;
+        }
+        if (room.mode === '1v1' && escapes > 1) {
+          showNotice('模式不符',
+            `1v1 只能有 1 名逃脱者（当前 ${escapes} 人）\n换成「1v多」或先调整阵容`);
+          return;
+        }
+        // [联机] 先弹"准备卡"：所有人选额外技能并确定后才真正开局
+        try {
+          const me = room.players.find((p) => p.isSelf);
+          const mySeat = me ? me.seat : SEAT.READY;
+          const isHunter = mySeat === SEAT.HUNTER;
+
+          state.onlineRole = isHunter ? 'hunter' : 'escape';
+          state.vote = null;
+          state.voteResultTimer = 0;
+          state.botSurrenderSec = 0;
+          state.voteCooldown = 0;
+
+          pendingOnline = { room, escapes, isHunter };
+
+          if (net.isLobbyConnected()) {
+            // 网络模式：通知服务端广播「进入准备」，所有人的准备卡会一起弹出来
+            console.log('[联机] 发送 beginReady，房号', currentRoomId);
+            net.beginReadyReq();
+            return;
+          } else {
+            // 本地模拟：原逻辑
+            const players = [];
+            for (const p of room.players) {
+              if (p.seat === SEAT.READY) continue;
+              players.push({
+                name: p.name,
+                isSelf: !!p.isSelf,
+                isBot: !!p.isBot,
+                isHunter: p.seat === SEAT.HUNTER,
+                skill: p.seat === SEAT.HUNTER ? 'arc' : null,
+                ready: false
+              });
+            }
+            readyState = {
+              players,
+              onAllReady: (list) => beginOnlineMatch(isHunter, escapes, room, list)
+            };
+            readyTimer = 0;
+            setMode('ready');
+            renderReadyPanel();
+          }
+        } catch (err) {
+          console.error('[联机] 开局失败：', err);
+          state.onlineMode = false;
+          state.viewTarget = 'player';
+          showNotice('开局失败', String(err && err.message ? err.message : err));
+        }
+      },
+
       // ---- 升级 ----
       openUpgrade: () => {
         const sv = getActiveSave();
@@ -1127,6 +2938,35 @@ async function initGame() {
       backToTitle: () => setMode('title'),
       start: () => beginGame(),                              // 开始：困难模式会先看增益说明
       resume: () => setMode('playing'),
+      // [联机] 发起投降：先弹确认卡，确认后判负
+      surrender: () => {
+        const isEscaper = state.onlineMode && state.onlineRole === 'escape';
+        showConfirm('发起投降',
+          isEscaper ? '发起投票，由全体逃脱者决定是否投降？' : '投降后本局判定为失败，确定吗？',
+          () => {
+            if (isEscaper) {
+              // 正在投票 / 冷却中都不能再发起
+              if (state.vote && state.vote.active) {
+                showNotice('无法发起', '当前已经在投票中');
+                return;
+              }
+              if (state.voteCooldown > 0) {
+                showNotice('无法发起', `投票冷却中，还需 ${Math.ceil(state.voteCooldown)} 秒`);
+                return;
+              }
+              // 逃脱者：发起投票，回到游戏里等其他人表态
+              setMode('playing');
+              startVote('我');
+            } else {
+              // 追捕者：直接投降 = 本局失败
+              state.loseReason = 'surrender';
+              state.result = 'lose';
+              setMode('gameover');
+            }
+          });
+      },
+      // [联机] 结算后回房间
+      toRoom: () => returnToRoom(),
       buffDetail: () => toggleBuffDetail(),
       buffConfirm: () => setMode('playing'),
       restart: () => beginGame(),                            // 重来：不记分（只有正常结束才算）

@@ -180,7 +180,13 @@ export function getActiveSave() {
  */
 export function recordGame(id, r) {
   const d = loadSlot(id);
-  if (!d) return { isBestTime: false, isBestMelon: false, gainedPoints: 0 };
+  if (!d) {
+    return {
+      isBestTime: false, isBestMelon: false,
+      isDiffBestTime: false, isDiffBestMelon: false,
+      diffBestTime: 0, diffBestMelon: 0, gainedPoints: 0
+    };
+  }
 
   const s = d.stats;
   s.games += 1;
@@ -188,19 +194,36 @@ export function recordGame(id, r) {
   s.totalMelon += r.melon;
   if (r.caught) s.caught += 1;
 
+  // 全局纪录
   const isBestTime = r.time > s.bestTime;
   const isBestMelon = r.melon > s.bestMelon;
   if (isBestTime) s.bestTime = r.time;
   if (isBestMelon) s.bestMelon = r.melon;
+
+  // 该难度下的纪录（结算界面用这个判断"新纪录"）
+  const diffRec = s.byDifficulty[r.difficulty] || { bestTime: 0, bestMelon: 0 };
+  const isDiffBestTime = r.time > diffRec.bestTime;
+  const isDiffBestMelon = r.melon > diffRec.bestMelon;
+  if (isDiffBestTime) diffRec.bestTime = r.time;
+  if (isDiffBestMelon) diffRec.bestMelon = r.melon;
+  if (r.difficulty) s.byDifficulty[r.difficulty] = diffRec;
 
   // 分维度最佳
   if (r.weather) {
     const prev = s.byWeather[r.weather] || 0;
     if (r.time > prev) s.byWeather[r.weather] = r.time;
   }
+
+  // 难度纪录：每个难度单独存 { bestTime, bestMelon }
+  //   ⚠️ 旧存档里 byDifficulty[diff] 可能是个数字（早期只记时间），这里做兼容迁移
   if (r.difficulty) {
-    const prev = s.byDifficulty[r.difficulty] || 0;
-    if (r.time > prev) s.byDifficulty[r.difficulty] = r.time;
+    const cur = s.byDifficulty[r.difficulty];
+    if (typeof cur === 'number' || !cur) {
+      s.byDifficulty[r.difficulty] = {
+        bestTime: typeof cur === 'number' ? cur : 0,
+        bestMelon: 0
+      };
+    }
   }
 
   // 积分：按难度决定"多少秒 1 积分"
@@ -211,15 +234,22 @@ export function recordGame(id, r) {
   d.points += gainedPoints;
 
   saveSlot(id, d);
-  return { isBestTime, isBestMelon, gainedPoints };
+  return {
+    isBestTime, isBestMelon,
+    isDiffBestTime, isDiffBestMelon,
+    diffBestTime: diffRec.bestTime,       // 本难度最高生存时长（已含本局）
+    diffBestMelon: diffRec.bestMelon,
+    gainedPoints
+  };
 }
 
 // ===================== 升级 =====================
 
-/** 每次升级消耗 = 15 × (当前等级 + 1)；两个选项共用同一价格 */
+/** 升级消耗：首次 15，之后每升一级 +5（15 / 20 / 25 / 30 …）*/
 export const UPGRADE_BASE_COST = 15;
+export const UPGRADE_STEP = 5;
 export function upgradeCost(level) {
-  return UPGRADE_BASE_COST * (level + 1);
+  return UPGRADE_BASE_COST + level * UPGRADE_STEP;
 }
 
 /** 升级项定义（id → 显示信息、每次的增益） */

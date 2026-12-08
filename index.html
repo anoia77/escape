@@ -130,6 +130,25 @@
     text-align: center;
   }
   /* ---- 调试：右上角俯视小窗的边框（渲染区域由 WebGL viewport 画）---- */
+  /* [联机] 暂停时的速度信息 */
+  #speedPanel {
+    /* 右上角俯视小窗占着 top:16 ~ 241，速度面板放到它下面 */
+    position: fixed; right: 16px; top: 252px; z-index: 60;
+    min-width: 168px; padding: 10px 14px;
+    background: rgba(10,16,26,.82);
+    border: 1px solid rgba(140,180,230,.35);
+    border-radius: 8px; color: #cfe2ff;
+    font-size: 12px; line-height: 1.9;
+    pointer-events: none;
+  }
+  #speedPanel[hidden] { display: none; }
+  #speedPanel .sp-title {
+    font-size: 11px; color: #8fa8c4; margin-bottom: 2px;
+    letter-spacing: 1px;
+  }
+  #speedPanel .sp-row { display: flex; justify-content: space-between; gap: 16px; }
+  #speedPanel .sp-row b { color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; }
+
   #topViewFrame {
     position: fixed;
     right: 16px; top: 16px;
@@ -502,11 +521,158 @@
       font-size: 13.5px; line-height: 1.8; color: #374151;
     }
 
+    /* ---- 联机大厅 ---- */
+    body[data-mode="lobby"] #panelLobby {
+      background: transparent; color: #fff; box-shadow: none;
+      width: 620px; min-width: 620px; box-sizing: border-box;
+    }
+    #panelLobby h1 { font-size: 24px; margin-bottom: 18px; }
+
+    .lobby-body { display: flex; gap: 14px; align-items: flex-start; }
+    .room-list {
+      flex: 1 1 auto; min-height: 306px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .room-item {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 14px;
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 10px;
+      color: #fff; font-family: inherit; font-size: 13px;
+      cursor: pointer; text-align: left;
+      transition: background .12s, border-color .12s;
+    }
+    .room-item:hover { background: rgba(255,255,255,.2); border-color: rgba(255,255,255,.45); }
+    .room-item .ri-id { font-weight: 600; letter-spacing: 1px; }
+    .room-item .ri-meta { font-size: 11px; color: rgba(255,255,255,.55); }
+    .room-empty {
+      padding: 26px 0; text-align: center;
+      color: rgba(255,255,255,.35); font-size: 12px;
+      border: 1px dashed rgba(255,255,255,.16); border-radius: 10px;
+    }
+
+    .lobby-side { flex: 0 0 170px; }
+    .lobby-search-label { font-size: 12px; color: rgba(255,255,255,.6); margin: 14px 0 6px; }
+    .lobby-search { display: flex; gap: 6px; }
+    .lobby-search input {
+      flex: 1 1 auto; min-width: 0;
+      padding: 8px 10px; border-radius: 8px; border: 0;
+      background: rgba(255,255,255,.92); color: #15202e;
+      font-family: inherit; font-size: 13px; letter-spacing: 2px;
+    }
+    .lobby-search button {
+      flex: 0 0 auto; width: auto; margin: 0;
+      padding: 8px 12px; font-size: 12px;
+    }
+
+    .lobby-pager { display: flex; gap: 8px; margin-top: 16px; }
+    .lobby-pager button {
+      flex: 1 1 0; width: auto; margin: 0;
+      padding: 9px 0; font-size: 13px;
+    }
+    .lobby-pageinfo {
+      text-align: center; font-size: 12px;
+      color: rgba(255,255,255,.55); margin-top: 10px;
+    }
+
+    /* ---- 房间内 ---- */
+    body[data-mode="room"] #panelRoom {
+      background: transparent; color: #fff; box-shadow: none;
+      width: 760px; min-width: 760px; box-sizing: border-box;
+    }
+    .room-head {
+      display: flex; justify-content: space-between; align-items: baseline;
+      margin-bottom: 14px; padding: 0 2px;
+    }
+    .room-id { font-size: 15px; font-weight: 600; letter-spacing: 1px; }
+    .room-count { font-size: 12px; color: rgba(255,255,255,.6); }
+    .room-head-right { display: flex; align-items: center; gap: 10px; }
+    #hostBadge {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: rgba(158,203,255,.18); color: #9ecbff;
+      border: 1px solid rgba(158,203,255,.45);
+    }
+    /* 非房主：开始游戏 / 地图 / 模式 不可操作 */
+    #panelRoom:not(.is-host) #btnStartOnline,
+    #panelRoom:not(.is-host) #roomMapPick,
+    #panelRoom:not(.is-host) #roomModePick { opacity: .45; pointer-events: none; }
+
+    .room-body { display: flex; gap: 12px; align-items: flex-start; }
+    .seat-col { flex: 1 1 0; min-width: 0; }
+    .seat-title { font-size: 12px; color: rgba(255,255,255,.72); margin-bottom: 7px; }
+    .seat-title span { color: rgba(255,255,255,.45); }
+
+    .seat-slots { display: flex; flex-direction: column; gap: 6px; }
+    .seat-slot, .ready-slot {
+      min-height: 42px;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 9px;
+      border-radius: 9px;
+      background: rgba(255,255,255,.09);
+      border: 1px solid rgba(255,255,255,.16);
+      font-size: 12px; color: #fff;
+    }
+    .seat-slot.is-empty, .ready-slot.is-empty {
+      background: rgba(255,255,255,.03);
+      border-style: dashed; border-color: rgba(255,255,255,.13);
+      color: rgba(255,255,255,.28);
+      justify-content: center;
+    }
+    /* 自己：边框加粗 + 淡蓝底 + 名字前加标记 */
+    .seat-slot.is-me, .ready-slot.is-me {
+      border: 2px solid #7fb8ff;
+      background: rgba(110,170,255,.22);
+      box-shadow: 0 0 8px rgba(120,180,255,.35);
+    }
+    .seat-slot.is-me .slot-name, .ready-slot.is-me .slot-name { color: #dbeaff; font-weight: 700; }
+    .slot-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .slot-ops { display: flex; gap: 4px; flex: 0 0 auto; }
+    .slot-mini {
+      font-family: inherit; font-size: 10px; line-height: 1;
+      padding: 5px 6px; border-radius: 6px; border: 0;
+      background: rgba(255,255,255,.16); color: #fff; cursor: pointer;
+      white-space: nowrap;
+    }
+    .slot-mini:hover { background: rgba(255,255,255,.3); }
+
+    .room-settings { flex: 0 0 190px; }
+    .rs-label { font-size: 11px; color: rgba(255,255,255,.6); margin: 6px 0 4px; }
+    .room-settings select {
+      width: 100%; box-sizing: border-box;
+      padding: 7px 8px; border-radius: 8px; border: 0;
+      background: rgba(255,255,255,.92); color: #15202e;
+      font-family: inherit; font-size: 12px;
+    }
+    .room-settings .rs-start {
+      width: 100%; margin-top: 14px; margin-bottom: 0;
+      padding: 10px 0; font-size: 14px;
+    }
+    .room-summary {
+      font-size: 11px; color: rgba(255,255,255,.55);
+      margin-top: 8px; line-height: 1.5;
+    }
+
+    .room-actions { display: flex; gap: 8px; margin-top: 12px; }
+    .room-actions button {
+      flex: 1 1 0; width: auto; margin: 0;
+      padding: 9px 0; font-size: 12px;
+    }
+
+    .ready-area { margin-top: 14px; }
+    .ready-slots {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+    }
+
     /* ---- 升级界面 ---- */
     body[data-mode="upgrade"] #panelUpgrade {
       background: transparent; color: #fff; box-shadow: none;
       /* 固定宽度：按钮缩小后卡片不能跟着缩 */
       width: 460px; min-width: 460px; box-sizing: border-box;
+    }
+    .up-tip {
+      font-size: 11px; color: rgba(255,255,255,.5);
+      text-align: center; margin-bottom: 10px;
     }
     .up-head {
       display: flex; justify-content: space-between; align-items: baseline;
@@ -572,6 +738,240 @@
     }
     .up-cost.is-poor { color: #ff9a9a; }
 
+    /* ---- 右上角俯视小窗的边框 ---- */
+    /* [联机] 暂停时的速度信息 */
+  #topViewFrame {
+      position: fixed; right: 16px; top: 16px;
+      width: 300px; height: 225px;          /* 与 CONFIG.game.debugTopViewSize 300×0.75 对应 */
+      border: 1px solid rgba(158,203,255,.55);
+      border-radius: 6px;
+      pointer-events: none;
+      box-sizing: border-box;
+    }
+    #topViewFrame .tv-label {
+      position: absolute; left: 0; top: -18px;
+      font-size: 11px; color: rgba(158,203,255,.85);
+      letter-spacing: 1px;
+    }
+    #topViewFrame[hidden] { display: none; }
+
+    /* ---- 联机：开局准备卡 ---- */
+    body[data-mode="ready"] #overlay,
+    body[data-mode="ready"] #panelReady { display: flex; }
+
+    body[data-mode="ready"] #overlay {
+      background:
+        linear-gradient(rgba(6,10,20,.6), rgba(6,10,20,.76)),
+        url('/ui/start-screen.jpg') center/cover no-repeat;
+    }
+
+    body[data-mode="ready"] #panelReady {
+      flex-direction: column;
+      width: 560px; min-width: 560px;
+    }
+    #panelReady h1 { font-size: 18px; margin: 0 0 16px; }
+
+    #readyList { display: flex; flex-direction: column; gap: 8px; }
+
+    .ready-row {
+      display: flex;
+      align-items: center; gap: 10px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: #f7f9fc;
+      border: 1px solid #e2e7ef;
+    }
+    .ready-row.is-ready { border-color: #86e0a8; background: #f3fbf6; }
+    .ready-row.is-me { background: #eef4ff; }
+
+    .rr-left {
+      display: flex; flex-direction: column; gap: 3px;
+      min-width: 0; flex: 1 1 auto;
+      text-align: left;      /* .panel 全局是居中，这里要左对齐 */
+    }
+    .rr-name { font-size: 13px; font-weight: 600; color: #1f2937; }
+    .rr-state { font-size: 11px; color: #6b7280; }
+    .rr-state.ready { color: #15803d; }
+
+    /* 追捕者分组：与逃脱者之间画一条分割线 */
+    .ready-sep {
+      margin: 12px 0 8px;
+      height: 1px;
+      background: #e2e7ef;
+      position: relative;
+    }
+    .ready-sep span {
+      position: absolute; left: 0; top: -9px;
+      padding-right: 10px;
+      background: #fff;
+      font-size: 11px; color: #8a94a6;
+    }
+    .ready-group-title {
+      font-size: 11px; color: #8a94a6;
+      margin: 4px 2px 6px;
+    }
+
+    /* ⚠️ .panel button 是"整块面板按钮"的通用样式（width:100% / margin-top:10px），
+       准备卡里的小按钮必须覆盖掉，否则会把整行挤爆 */
+    #panelReady .rr-skill,
+    #panelReady .rr-confirm,
+    #panelReady .rr-opt {
+      display: inline-block;
+      width: auto;
+      margin-top: 0;
+      flex: 0 0 auto;
+    }
+
+    .rr-skill-wrap { position: relative; flex: 0 0 auto; }
+    .rr-skill-text {
+      flex: 0 0 auto; min-width: 88px; text-align: right;
+      font-size: 12px; color: #5b6779;
+    }
+    .rr-skill {
+      font-family: inherit; font-size: 12px;
+      flex: 0 0 auto; min-width: 104px;
+      padding: 7px 12px; border-radius: 7px;
+      text-align: center; white-space: nowrap;
+      border: 1px solid #d6dde8;
+      background: #fff;
+      color: #24313f; cursor: pointer; white-space: nowrap;
+    }
+    .rr-skill:hover { background: #eef4fb; }
+    .rr-skill:disabled { opacity: .5; cursor: default; }
+
+    .rr-menu {
+      position: absolute; right: 0; top: calc(100% + 4px);
+      min-width: 130px; z-index: 20;
+      background: #fff; border: 1px solid #d6dde8;
+      border-radius: 8px; overflow: hidden;
+      box-shadow: 0 10px 28px rgba(0,0,0,.5);
+    }
+    .rr-menu[hidden] { display: none; }
+    .rr-opt {
+      display: block; width: 100%; text-align: left;
+      font-family: inherit; font-size: 12px;
+      padding: 8px 12px; border: 0;
+      background: transparent; color: #24313f; cursor: pointer;
+    }
+    .rr-opt:hover { background: #eef4fb; }
+    .rr-opt.is-current { color: #1d4ed8; background: #e8f0fe; font-weight: 600; }
+
+    .rr-confirm {
+      font-family: inherit; font-size: 12px;
+      flex: 0 0 auto; min-width: 60px;
+      padding: 7px 12px; border-radius: 7px; border: 0;
+      background: #9ecbff; color: #0b1118; cursor: pointer;
+      white-space: nowrap;
+    }
+    .rr-confirm:disabled { opacity: .45; cursor: default; }
+
+    /* ---- 联机：投降投票条 ---- */
+    #voteBar {
+      position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%);
+      z-index: 45; display: flex; align-items: center; gap: 18px;
+      padding: 9px 18px; border-radius: 999px;
+      background: rgba(10,16,26,.8);
+      border: 1px solid rgba(140,180,230,.3);
+      color: #cfe2ff; font-size: 13px;
+      pointer-events: none;              /* 不影响玩家操作 */
+      white-space: nowrap;
+    }
+    #voteBar[hidden] { display: none; }
+    #voteBar .vb-main b { color: #9ecbff; font-weight: 700; }
+    #voteBar .vb-count { color: #8fa8c4; }
+    #voteBar .vb-count b { color: #fff; }
+    #voteBar .vb-list { display: flex; gap: 10px; font-size: 12px; }
+    #voteBar .vb-item.yes { color: #7ee0a0; }
+    #voteBar .vb-item.no { color: #ff9e9e; }
+    #voteBar .vb-item.pending { color: #8fa8c4; }
+
+    #voteResult {
+      position: fixed; left: 50%; bottom: 130px; transform: translateX(-50%);
+      z-index: 46; padding: 10px 24px; border-radius: 8px;
+      background: rgba(10,16,26,.85);
+      border: 1px solid rgba(140,180,230,.35);
+      color: #dfeaff; font-size: 14px; letter-spacing: .5px;
+      pointer-events: none;
+    }
+    #voteResult[hidden] { display: none; }
+
+    /* ---- 联机专用技能条 ---- */
+    #onlineSkills {
+      position: fixed; left: 16px; bottom: 96px; z-index: 40;
+      display: none; flex-direction: column; gap: 8px;
+    }
+    body[data-online="1"] #onlineSkills { display: flex; }
+    /* 暂停界面不显示技能介绍（暂停时也按不了） */
+    body[data-mode="paused"] #onlineSkills,
+    body[data-mode="gameover"] #onlineSkills { display: none; }
+
+    .os-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 10px 6px 6px;
+      background: rgba(12,18,28,.72);
+      border: 1px solid rgba(140,180,230,.28);
+      border-radius: 6px;
+      min-width: 104px;
+      transition: border-color .15s, opacity .15s;
+    }
+    .os-item .os-key {
+      width: 22px; height: 22px; flex: 0 0 22px;
+      display: grid; place-items: center;
+      font-size: 12px; font-weight: 600;
+      color: #0b1118; background: #9ecbff;
+      border-radius: 4px;
+    }
+    .os-item .os-name { font-size: 12px; color: #cfe2ff; }
+    .os-item .os-sub { font-size: 11px; color: #7c93ad; margin-left: auto; }
+
+    /* 瞄准中：E / Q 高亮 */
+    #osE.active, #osQ.active {
+      border-color: #9ecbff;
+      box-shadow: 0 0 0 1px rgba(158,203,255,.35) inset;
+    }
+    #osE.active .os-key, #osQ.active .os-key { background: #fff; }
+
+    /* 冷却中：整体变暗 */
+    .os-item.cooling { opacity: .45; }
+    .os-item.cooling .os-sub { color: #fff; }
+
+    /* ---- 联机模式：隐藏单机专属 HUD ---- */
+    .tip-online { display: none; }
+    body[data-online="1"] .tip-solo { display: none; }
+    body[data-online="1"] .tip-online { display: inline; }
+
+    /* ---- 联机暂停/结算按钮 ---- */
+    #btnSurrender, #btnToRoom { display: none; }
+
+    /* 联机暂停（追捕者/逃脱者都一样）：只留"继续游戏"和"发起投降" */
+    body[data-online="1"] #panelPause [data-action="restart"],
+    body[data-online="1"] #panelPause [data-action="toMenu"] {
+      display: none !important;
+    }
+    body[data-online="1"] #btnSurrender { display: block; }
+
+    /* 联机结算：只留"返回房间" */
+    body[data-online="1"] #panelGameover [data-action="restart"],
+    body[data-online="1"] #panelGameover [data-action="toMenu"] {
+      display: none !important;
+    }
+    body[data-online="1"] #btnToRoom { display: block; }
+
+    /* 难度：联机永远没有 */
+    body[data-online="1"] #difficulty { display: none !important; }
+
+    /* 月城柳用 #onlineSkills；星见雅仍用单机那套 E/C 图标（她本来就有冲刺和额外技能） */
+    body[data-online="1"][data-role="hunter"] #skill,
+    body[data-online="1"][data-role="hunter"] #extBar,
+    body[data-online="1"][data-role="hunter"] #buffBar { display: none !important; }
+
+    /* 星见雅：不显示联机专用的月城柳技能条 */
+    body[data-online="1"][data-role="escape"] #onlineSkills { display: none; }
+
+    /* 月城柳（追捕者）：没有体力、没有蜜瓜 */
+    body[data-online="1"][data-role="hunter"] #staminaHUD,
+    body[data-online="1"][data-role="hunter"] #melon { display: none !important; }
+
     /* ---- 通用确认弹窗（存档删除等）---- */
     #confirmMask {
       position: fixed; inset: 0; z-index: 4000;
@@ -591,7 +991,15 @@
     }
     .confirm-title { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
     .confirm-sub { font-size: 13px; color: #6b7280; margin-bottom: 18px; }
-    .confirm-btns { display: flex; gap: 10px; }
+    .confirm-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+    .confirm-input {
+      flex: 1 1 100%; box-sizing: border-box;
+      margin-bottom: 4px; padding: 10px 12px;
+      border-radius: 9px; border: 2px solid #dbe2ea;
+      font-family: inherit; font-size: 15px; text-align: center;
+      color: #15202e;
+    }
+    .confirm-input:focus { outline: none; border-color: #2563eb; }
     .confirm-btns button {
       flex: 1 1 0; font-family: inherit; font-size: 14px;
       padding: 10px 0; border-radius: 9px; border: 0; cursor: pointer;
@@ -610,7 +1018,9 @@
     body[data-mode="menu"] #overlay,
     body[data-mode="title"] #overlay,
     body[data-mode="slots"] #overlay,
-    body[data-mode="upgrade"] #overlay {
+    body[data-mode="upgrade"] #overlay,
+    body[data-mode="lobby"] #overlay,
+    body[data-mode="room"] #overlay {
       background:
         linear-gradient(rgba(6,10,20,.58), rgba(6,10,20,.74)),
         url('/ui/start-screen.jpg') center/cover no-repeat;
@@ -628,6 +1038,12 @@
         linear-gradient(rgba(6,10,20,.55), rgba(6,10,20,.75)),
         var(--pause-bg, none) center/cover no-repeat;
     }
+    /* [联机] 暂停时不要底图：玩家要能看穿到局内，观察其他玩家在做什么。
+       ⚠️ 只对 data-online="1" 生效，单机暂停的天气底图保持不变。 */
+    body[data-mode="paused"][data-online="1"] #overlay {
+      background: transparent;
+    }
+
     body[data-mode="paused"][data-wk="clear|day"]    #overlay { --pause-bg: url('/ui/pause/clear-day.jpg'); }
     body[data-mode="paused"][data-wk="clear|night"]  #overlay { --pause-bg: url('/ui/pause/clear-night.jpg'); }
     body[data-mode="paused"][data-wk="rain|day"]     #overlay { --pause-bg: url('/ui/pause/rain-day.jpg'); }
@@ -709,6 +1125,24 @@
        ⚠️ 这一条同时管失败标题（"被抓住了"/"被闪电劈中了"）和胜利标题
           （"星见雅 成功逃脱"）—— 它们是同一个 h1#gameoverTitle，没法只对失败生效。 */
     body[data-mode="gameover"] #panelGameover h1 { font-size: 18px; margin-bottom: 43px; color: #fff; }
+    /* 新纪录：挂在面板下边缘之外，不影响面板本身的高度和居中 */
+    #gameoverRecord {
+      position: absolute;
+      left: 0; right: 0; top: 100%;
+      margin-top: 12px;
+      text-align: center;
+      font-size: 12px; line-height: 1.6;
+      color: #ffe08a;
+      text-shadow: 0 2px 8px rgba(0,0,0,.6);
+      pointer-events: none;
+    }
+    #gameoverRecord b { color: #fff; font-weight: 600; }
+    #gameoverRecord[hidden] { display: none; }
+    #gameoverRecord .rec-new { display: block; color: #ffe08a; margin-bottom: 4px; }
+    #gameoverRecord .rec-line {
+      display: block; color: rgba(255,255,255,.66); font-size: 12px;
+    }
+    #gameoverRecord .rec-line b { color: #fff; }
     /* 注：原来这里还有一条 p 的覆盖规则（字号 12px），副标题删掉后已无对象，一并移除。 */
     /* [改] 开始界面**不再有面板底色**（用户要求：字下面的黑底去掉）——
        文字直接浮在底图上，可读性靠 #overlay 那层压暗兜底（rgba(6,10,20,.58→.74)）。
@@ -966,6 +1400,8 @@
     body[data-mode="title"] #overlay,
     body[data-mode="slots"] #overlay,
     body[data-mode="upgrade"] #overlay,
+    body[data-mode="lobby"] #overlay,
+    body[data-mode="room"] #overlay,
     body[data-mode="paused"] #overlay,
     body[data-mode="gameover"] #overlay,
     body[data-mode="error"] #overlay { display: flex; }
@@ -975,6 +1411,8 @@
     body[data-mode="title"] #panelTitle,
     body[data-mode="slots"] #panelSlots,
     body[data-mode="upgrade"] #panelUpgrade,
+    body[data-mode="lobby"] #panelLobby,
+    body[data-mode="room"] #panelRoom,
     body[data-mode="paused"] #panelPause,
     body[data-mode="gameover"] #panelGameover,
     body[data-mode="error"] #panelError { display: block; }
@@ -992,6 +1430,8 @@
     body[data-mode="title"] #status,
     body[data-mode="slots"] #status,
     body[data-mode="upgrade"] #status,
+    body[data-mode="lobby"] #status,
+    body[data-mode="room"] #status,
     body[data-mode="gameover"] #status { display: none; }
 
     /* ---- 启动加载条：3D 地图有 154 MB，必须让玩家看到进度 ---- */
@@ -1167,8 +1607,18 @@
        （data-mode 由 setUIMode 维护，和 buffBar/staminaHUD 用同一套机制） */
     body:not([data-mode="playing"]) #enemySpeed { display: none; }
 
+    /* [联机] 右上角不显示单机那套「角色速度 + 敌人速度」，
+       统一换成暂停界面同款的「追捕者 / 逃脱者」双方速度面板 */
+    body[data-online="1"] #status,
+    body[data-online="1"] #enemySpeed { display: none !important; }
+
+    /* 显隐完全由 JS 控制（renderSpeedPanel 里设 hidden），这里不再写 display */
+  /* 暂停时俯视小窗不显示，速度面板上移到顶部 */
+  body[data-mode="paused"][data-online="1"] #speedPanel { top: 16px; }
+
     /* [关闭] 俯视检查框：debugTopView 已关，DOM 还在，整体隐藏 */
-    #topViewFrame { display: none !important; }
+    /* [联机] 暂停时的速度信息 */
+  #topViewFrame { display: none !important; }
 
   </style>
 </head>
@@ -1177,11 +1627,47 @@
   <!-- 左下角操作说明：**默认显示**（进游戏就能看到），按 Tab 可显示/关闭（规则见上面 #tip 的 CSS）。
        [改] 内容按需求精简成这三行；原来那两行（障碍物踩踏 / 落雷预警）已删。 -->
   <div id="tip">
-    Tab显示/关闭<br>
-    WSAD移动|空格跳跃|鼠标控制视角<br>
-    E冲刺|R暂停
+    <span class="tip-solo">
+      Tab显示/关闭<br>
+      WSAD移动|空格跳跃|鼠标控制视角<br>
+      E冲刺|R暂停
+    </span>
+    <span class="tip-online">
+      Tab显示/关闭<br>
+      WSAD移动|鼠标控制视角<br>
+      E瞄准落雷|左键指定|右键自动|C电弧
+    </span>
   </div>
   <div id="status"></div>
+
+  <!-- [联机] 逃脱者投降投票条（不影响操作：pointer-events: none） -->
+  <div id="voteBar" hidden>
+    <span class="vb-main">是否投降（<b>Y</b>是<b>N</b>否）</span>
+    <span class="vb-count">当前投降人数 <b id="vbYes">0</b>/<b id="vbTotal">0</b></span>
+    <span class="vb-list" id="vbList"></span>
+  </div>
+
+  <!-- [联机] 投票结果提示 -->
+  <div id="voteResult" hidden></div>
+
+  <!-- [联机] 月城柳的技能条（E 落雷 / C 电弧）。单机常驻隐藏 -->
+  <div id="onlineSkills">
+    <div class="os-item" id="osE">
+      <span class="os-key">E</span>
+      <span class="os-name">落雷</span>
+      <span class="os-sub" id="osESub"></span>
+    </div>
+    <div class="os-item" id="osQ">
+      <span class="os-key">Q</span>
+      <span class="os-name">落雷（小）</span>
+      <span class="os-sub" id="osQSub"></span>
+    </div>
+    <div class="os-item" id="osC">
+      <span class="os-key">C</span>
+      <span class="os-name">电弧</span>
+      <span class="os-sub" id="osCSub"></span>
+    </div>
+  </div>
 
   <!-- 增益图标栏：技能图标 E 上方，从下往上堆。内容由 ui.js 的 renderBuffBar 填 -->
   <div id="buffBar"></div>
@@ -1269,8 +1755,76 @@
        padding:8px 12px;border-radius:8px;pointer-events:none;white-space:pre;"></div>
 
   <div id="overlay">
+    <!-- [新] 联机大厅：房间列表 + 分页 + 创建 / 搜索 -->
+    <div class="panel" id="panelLobby">
+      <h1>联机大厅</h1>
+      <div class="lobby-body">
+        <div class="room-list" id="roomList"></div>
+        <div class="lobby-side">
+          <button data-action="createRoom">创建房间</button>
+          <div class="lobby-search-label">搜索房间</div>
+          <div class="lobby-search">
+            <input id="roomSearchInput" type="text" inputmode="numeric" maxlength="6"
+                   placeholder="房间号" autocomplete="off">
+            <button class="ghost" data-action="searchRoom">搜索</button>
+          </div>
+        </div>
+      </div>
+      <div class="lobby-pager">
+        <button class="ghost" data-action="nextPage">下一页</button>
+        <button class="ghost" data-action="prevPage">上一页</button>
+        <button class="ghost" data-action="firstPage">返回首页</button>
+      </div>
+      <div class="lobby-pageinfo" id="lobbyPageInfo">第 1 / 1 页</div>
+      <button class="ghost" data-action="backToTitle">返回标题页</button>
+    </div>
+
+    <!-- [新] 房间内：阵容 + 预备区 + 地图/模式 -->
+    <div class="panel" id="panelRoom">
+      <div class="room-head">
+        <span class="room-id" id="roomIdLabel">房间 ——</span>
+        <div class="room-head-right">
+          <span id="hostBadge" hidden>您为房主</span>
+          <span class="room-count" id="roomCountLabel">1/5</span>
+        </div>
+      </div>
+
+      <div class="room-body">
+        <div class="seat-col">
+          <div class="seat-title">逃脱者 <span id="escapeSeatCount">0/4</span></div>
+          <div class="seat-slots" id="escapeSlots"></div>
+        </div>
+        <div class="seat-col">
+          <div class="seat-title">追捕者 <span id="hunterSeatCount">0/1</span></div>
+          <div class="seat-slots" id="hunterSlots"></div>
+        </div>
+        <div class="room-settings">
+          <div class="rs-label">地图</div>
+          <select id="roomMapPick"></select>
+          <div class="rs-label">模式</div>
+          <select id="roomModePick">
+            <option value="1v1">1v1</option>
+            <option value="1vN">1v多</option>
+          </select>
+          <button class="rs-start" id="btnStartOnline" data-action="startOnline">开始游戏</button>
+          <div class="room-summary" id="roomSummary">当前选择：随机，1v1</div>
+        </div>
+      </div>
+
+      <div class="ready-area">
+        <div class="seat-title">预备区 <span id="readySeatCount">0/5</span></div>
+        <div class="ready-slots" id="readySlots"></div>
+      </div>
+
+      <div class="room-actions">
+        <button class="ghost" data-action="addBots">添加AI</button>
+        <button class="ghost" data-action="leaveRoom">离开房间</button>
+      </div>
+    </div>
+
     <!-- [新] 升级界面：花积分提升等级，获得永久增益 -->
     <div class="panel" id="panelUpgrade">
+      <div class="up-tip">根据局内生存时间获得积分</div>
       <div class="up-head">
         <span class="up-lv">角色等级 <b id="upLevel">Lv.0</b></span>
         <span class="up-points">剩余积分 <b id="upPoints">0</b></span>
@@ -1284,6 +1838,7 @@
       <h1>蜜瓜大逃亡</h1>
       <button data-action="newSave">新建存档</button>
       <button class="ghost" data-action="openSlots">读取存档</button>
+      <button class="ghost" data-action="openLobby">联机大厅</button>
     </div>
 
     <!-- [新] 存档选择：5 个槽位并排 -->
@@ -1377,6 +1932,18 @@
       </div>
     </div>
 
+    <!-- [联机] 暂停时的速度信息（右上角） -->
+  <div id="speedPanel" hidden>
+    <div class="sp-title">当前速度</div>
+    <div class="sp-row"><span>追捕者</span><b id="spHunter">—</b></div>
+    <div class="sp-row"><span>逃脱者</span><b id="spEscape">—</b></div>
+  </div>
+
+  <!-- [联机] 右上角俯视小窗的边框与标签（不挡鼠标） -->
+    <div id="topViewFrame" hidden>
+      <span class="tv-label">俯视检查</span>
+    </div>
+
     <!-- 困难模式：开局先说明敌人拿到了什么增益 -->
     <div class="panel" id="panelBuffIntro">
       <h1>本局敌人增益</h1>
@@ -1384,6 +1951,12 @@
       <button type="button" class="ghost" data-action="buffDetail">说明</button>
       <p id="buffIntroDesc" hidden></p>
       <button type="button" data-action="buffConfirm">确认并开始</button>
+    </div>
+
+    <!-- [联机] 开局准备卡：所有人选技能 + 就绪后才正式开始 -->
+    <div class="panel" id="panelReady">
+      <h1>准备开始</h1>
+      <div id="readyList"></div>
     </div>
 
     <div class="panel" id="panelPause">
@@ -1398,6 +1971,10 @@
       <!-- [新] 回开始界面：回那儿才能换地图。和"重来"分开成两个按钮，
            否则玩家想换地图时只能先重来、再自己想办法回菜单。 -->
       <button data-action="toMenu" class="ghost">回到开始界面</button>
+      <!-- [联机] 追捕者的额外选项：发起投降（只影响本局，不退出房间） -->
+      <button data-action="surrender" class="ghost" id="btnSurrender">发起投降</button>
+      <!-- 新纪录提示：绝对定位在面板下方，不占布局，标题和按钮位置不变 -->
+      <div id="gameoverRecord" hidden></div>
     </div>
 
     <div class="panel" id="panelGameover">
@@ -1409,6 +1986,10 @@
               这样面板总高不变 ⇒ 标题和两个按钮的位置都**和改之前一模一样**。 -->
       <button data-action="restart">重来</button>
       <button data-action="toMenu" class="ghost">回到开始界面</button>
+      <!-- [联机] 结算后回房间（不退出房间，可以再来一局） -->
+      <button data-action="toRoom" id="btnToRoom">返回房间</button>
+      <!-- 新纪录提示：绝对定位在面板下方，不占布局，标题和按钮位置不变 -->
+      <div id="gameoverRecord" hidden></div>
     </div>
 
     <div class="panel" id="panelBoot">

@@ -897,8 +897,9 @@ export const CONFIG = {
 
     // ---- 命中效果：不再判负，而是把星见雅的速度压下来一段时间 ----
     lethal: false,             // 改成 true 就恢复成"劈中直接判负"
-    hitSpeed: 2,               // 命中后速度被压到 2 米/秒（会覆盖蜜瓜加速）
-    hitSlowSec: 2.0,           // [改] 1 → 2 秒
+    hitSpeed: 2,               // 旧：固定压到 2 米/秒（已不用，保留兼容）
+    hitSlowRatio: 0.5,         // [新] 命中后速度 ×0.5（-50%）
+    hitSlowSec: 1.5,           // [改] 2.0 → 1.5 秒
 
     color: 0x67e8f9,
     coreColor: 0xffffff,
@@ -952,7 +953,7 @@ export const CONFIG = {
       // 命中效果：**延长**星见雅的冲刺冷却（对玩家是惩罚，所以要躲开它）
       //   剩余 8 秒 → 12 秒；技能就绪（0 秒）→ 4 秒；
       //   上限是满冷却（skill.cooldownSec = 20 秒），到顶就不再增加。
-      cooldownAddSec: 4,
+      cooldownAddSec: 5,
       hitFlashSec: 0.5,       // 被命中时技能图标闪红光的时长
       noticeSec: 1.6,         // 命中后状态栏提示显示多久（"冷却 +4.0s" / "冷却已满"）
       // 配色：偏紫（和主雷的青 0x67e8f9 + 纯白核心明确区分开）
@@ -1624,7 +1625,7 @@ export const CONFIG = {
     //   ⚠️ 2026-11-21 关掉：它每帧会把**整个场景再渲染一遍**（98 万面 + 2048 阴影），
     //      占掉接近一半的渲染开销 —— 开着它测不出后面自研材质的真实成本。
     //      需要临时看的时候改回 true 即可，功能一行没删。
-    debugTopView: false,
+    debugTopView: true,   // 单机也显示右上角俯视小窗（联机时自动开启，不看这个开关）
     debugTopViewSize: 300,      // 小窗宽度（像素），高度按 4:3 自动算
     debugKeyCoord: true,       // [开] P 键：显示/隐藏坐标（临时打开，调敌人出生点用）
     debugKeyLines: false,      // [关] L 键：显示/隐藏碰撞线（检查碰撞贴不贴模型）
@@ -1715,3 +1716,38 @@ export function getDifficulty() {
   const key = D.preset[D.current] ? D.current : 'normal';
   return { id: key, ...D.preset[key] };
 }
+
+// ===================== 联机模式（独立数值）=====================
+// ⚠️ 这里所有数值都和单机模式**完全独立**：
+//    改 CONFIG.player.baseSpeed（单机存档的永久增益）不会影响联机，
+//    反之亦然。联机要做平衡就只动这一块。
+// ===================== 联机网络 =====================
+//   enabled = false 时整个网络层不介入，游戏仍按"本地模拟"跑（AI 占位）。
+//   打开后需要另开一个终端运行：node server/index.js
+CONFIG.net = {
+  enabled: true,           // ← 本地测试已开启（关掉改回 false 即回到纯本地模拟）
+  url: '',                 // 空 = ws://<当前页面 host>:8081
+  sendHz: 20,              // 位置上报频率（每秒次数）
+  staleMs: 30000           // 超过这么久没消息才当掉线（容忍切后台/暂停）
+};
+
+CONFIG.online = {
+  hunter: {
+    speed: 9,              // 追捕者（月城柳）基础移速 m/s
+    modelYaw: Math.PI,     // 模型朝向补偿：敌人模型面朝 +Z、相机看 -Z ⇒ 需要转 180° 才同向
+    eyeOffsetY: 0.02,      // 相机相对头骨的额外高度（米）
+    eyeHeight: 1.52,       // 没有头骨时的固定眼高（米，相对脚底）
+    camBackOffset: 0.06,   // 相机沿视线反方向后移（米）：10cm 往回 4cm → 6cm
+    maxPitchUpDeg: 10,     // 联机抬头角度上限（度）：平视为 0，最多往上 10°
+    camYaw: 0,             // 相机挂在头骨后的固定朝向补偿（模型坐标系不同需要微调）
+    camPitch: 0,           // 同上，俯仰补偿
+    headPitchRatio: 1,     // 鼠标上下 → 头部俯仰的系数
+    // 动画：目前月城柳只有跑步动作，所以只关联这一个
+    runClip: null,         // null = 用模型里的第一个动画
+    animSpeed: 1.0
+  },
+  escape: {
+    speed: 9,              // 逃脱者基础移速（联机用，不读单机 player.baseSpeed）
+    modelYaw: Math.PI      // 玩家模型面朝 -Z，需要补偿 180°
+  }
+};
