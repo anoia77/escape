@@ -26,6 +26,7 @@ export const input = {
   voteYesQueued: false,       // [联机] Y 投票投降
   voteNoQueued: false,        // [联机] N 投票不投降
   frozen: false,              // [联机] 暂停时冻结本地输入（世界仍在运行）
+  remoteFrozen: false,        // [联机] 被对方时停/冰冻控制：同样封锁操作与视角
   extSkillCycleQueued: false,
   viewToggleQueued: false,   // 视角切换（V） // [新] X 按下后置位（在多个技能间轮换）
   melonShootQueued: false     // [新] F 按下后置位（集满蜜瓜后发射）
@@ -39,7 +40,7 @@ export function initInput(domElement) {
   document.addEventListener('keydown', (e) => {
     // [联机] 暂停中：只允许"恢复"和"打开暂停"这两个键，其余全部忽略
     //   （否则按住 W 暂停，角色会继续往前走）
-    if (input.frozen && e.code !== CONFIG.game.pauseKey && e.code !== 'Escape') {
+    if ((input.frozen || input.remoteFrozen) && e.code !== CONFIG.game.pauseKey && e.code !== 'Escape') {
       return;
     }
     input.keys[e.code] = true;
@@ -93,7 +94,7 @@ export function initInput(domElement) {
 
   document.addEventListener('mousemove', (e) => {
     if (!input.pointerLocked) return;
-    if (input.frozen) return;        // [联机] 暂停中：视角也不动
+    if (input.frozen || input.remoteFrozen) return;   // 暂停 / 被控制：视角也不动
 
     if (skipNextMove) { skipNextMove = false; return; }
 

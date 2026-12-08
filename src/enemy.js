@@ -35,6 +35,7 @@ export async function createEnemy() {
   enemy.userData.catchCooldown = 0;
   enemy.userData.slowMultiplier = 1;   // 减速倍率（1 = 不受影响）
   enemy.userData.slowTimer = 0;        // 减速剩余时间，到点恢复原速
+  enemy.userData.slowDur = 0;          // 本次减速总时长
   enemy.userData.slowAmount = 0;       // 本次要恢复的总量（用于线性恢复）
   // [新] 增益 7「冻结」：> 0 时敌人完全静止（不移动、动画暂停、玩家碰到不算被抓）
   enemy.userData.freezeTimer = 0;
@@ -178,20 +179,52 @@ export function resetEnemy(enemy) {
  *
  * @param count 本次撞碎的数量（保留参数，规则不区分数量）
  */
-export function applySpeedPenalty(enemy, count = 1) {
+/**
+ * 撞碎障碍物的减速。
+ * @param {object} enemy
+ * @param {number} count 撞碎数量
+ * @param {number|null} penalty 自定义减速比例（0~1）；null = 用配置的默认值
+ * @param {number|null} duration 自定义持续时间；null = 用配置的默认值
+ */
+export function applySpeedPenalty(enemy, count = 1, penalty = null, duration = null) {
   const O = CONFIG.obstacle;
   const ud = enemy.userData;
 
   // 困难模式的「无畏」增益：完全免疫障碍物减速
   if (ud.buffImmuneSlow) return;
 
-  // 至少减速 speedPenaltyPerBreak；已经更慢的话维持原样，不叠加
-  ud.slowMultiplier = Math.min(ud.slowMultiplier, 1 - O.speedPenaltyPerBreak);
-  ud.slowAmount = 1 - ud.slowMultiplier;     // 本次要恢复的总量
-  ud.slowTimer = O.slowDurationSec;          // 计时重置
+  const pct = penalty ?? O.speedPenaltyPerBreak;
+  const dur = duration ?? O.slowDurationSec;
 
-  // [临时] 确认减速真的触发了。用户确认没问题后可以删掉这行。
-  console.log(`[减速] 撞碎 ${count} 个障碍物 → 速度 ${(ud.slowMultiplier * 100).toFixed(0)}%（${O.slowDurationSec}s 内线性恢复）`);
+  // 至少减速 pct；已经更慢的话维持原样，不叠加
+  ud.slowMultiplier = Math.min(ud.slowMultiplier, 1 - pct);
+  ud.slowAmount = 1 - ud.slowMultiplier;     // 本次要恢复的总量
+  ud.slowTimer = dur;                        // 计时重置
+  ud.slowDur = dur;                          // 本次减速的总时长（恢复速率要用它）
+
+  console.log(`[减速] 撞碎 ${count} 个障碍物 → 速度 ${(ud.slowMultiplier * 100).toFixed(0)}%（${dur}s 内线性恢复）`);
+}
+
+/**
+ * [联机] 只推进"冻结 / 减速"两个计时器，不做 AI 移动。
+ *   联机里追捕者是玩家操控的，不跑 updateEnemy —— 不调用这个的话，
+ *   被冻住会永远是蓝的、被减速会永远回不来。
+ */
+export function tickEnemyTimers(dt, enemy) {
+  if (!enemy) return;
+  const ud = enemy.userData;
+
+  if (ud.freezeTimer > 0) {
+    ud.freezeTimer = Math.max(0, ud.freezeTimer - dt);
+    if (ud.freezeTimer === 0) unfreezeEnemy(enemy);
+  }
+
+  if (ud.slowTimer > 0) {
+    ud.slowTimer = Math.max(0, ud.slowTimer - dt);
+    const rate = ud.slowAmount / (ud.slowDur || CONFIG.obstacle.slowDurationSec);
+    ud.slowMultiplier = Math.min(1, ud.slowMultiplier + rate * dt);
+    if (ud.slowTimer === 0) ud.slowMultiplier = 1;
+  }
 }
 
 // 说明：原来这里有个 getEnemySpeed()，全项目没有任何地方调用它
@@ -222,7 +255,7 @@ export function updateEnemy(dt, enemy, playerPosition, hooks = {}) {
   const ud = enemy.userData;
   if (ud.slowTimer > 0) {
     ud.slowTimer = Math.max(0, ud.slowTimer - dt);
-    const rate = ud.slowAmount / CONFIG.obstacle.slowDurationSec;
+    const rate = ud.slowAmount / (ud.slowDur || CONFIG.obstacle.slowDurationSec);
     ud.slowMultiplier = Math.min(1, ud.slowMultiplier + rate * dt);
     if (ud.slowTimer === 0) ud.slowMultiplier = 1;
   }
@@ -327,7 +360,7 @@ export function isEnemyFrozen(enemy) {
  * 给模型所有材质加一层"冰霜"：把 emissive 染成冷蓝并提亮。
  * 只改 emissive（不改 base color），解冻时还原，不会破坏原贴图。
  */
-function applyIceTint(enemy, on) {
+export function applyIceTint(enemy, on) {
   const ud = enemy.userData;
   enemy.traverse((o) => {
     if (!o.isMesh || !o.material) return;

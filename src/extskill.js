@@ -13,11 +13,16 @@ import { CONFIG } from './config.js';
 import { getTimedEffectRemain } from './gain.js';
 import { startTimeStop, abortTimeStop, isTimeStopped as tsActive } from './timestop.js';
 import { spawnTempObstacle } from './obstacles.js';
+import * as net from './net.js';
 
 // ---------------------------------------------------------------- 队列
 // [{ id: 'freeze', charges: 1 }]
 const queue = [];
-let rev = 0;   // 队列版本号：每次变化 +1，UI 靠它判断要不要重绘
+let rev = 0;
+
+// [联机] 冷却配置：时间停止 70s / 冰锥冻结 70s / 临时障碍 35s（最多存 3 个）
+const EXT_CD = { timeStop: 70, freeze: 70, block3: 35 };
+const EXT_MAX_CHARGES = { block3: 3 };   // 队列版本号：每次变化 +1，UI 靠它判断要不要重绘
 // [新] 当前选中的技能下标（X 键轮换）。默认 0 = 最上面那个。
 let selectedIdx = 0;
 
@@ -41,8 +46,17 @@ export function resetExtSkills() {
  */
 export function pushExtSkill(id, charges = 1) {
   const ex = queue.find((q) => q.id === id);
-  if (ex) ex.charges += charges;
-  else queue.push({ id, charges });
+  if (ex) {
+    ex.charges = Math.min(ex.maxCharges || charges, ex.charges + charges);
+  } else {
+    queue.push({
+      id,
+      charges,
+      maxCharges: EXT_MAX_CHARGES[id] || 1,
+      cd: 0,                        // 剩余冷却（秒）
+      cdMax: EXT_CD[id] || 0
+    });
+  }
   // 只拿到**一个**技能时自动选中它；否则保持原选择
   if (queue.length === 1) selectedIdx = 0;
   if (selectedIdx >= queue.length) selectedIdx = 0;
@@ -138,13 +152,22 @@ export function castExtSkill(ctx) {
   const cur = queue[selectedIdx];
   if (!cur) return null;
 
+  // 冷却中 / 没有充能 → 放不出来
+  if ((cur.cd || 0) > 0) {
+    console.log(`[额外技能] ${cur.id} 冷却中（${cur.cd.toFixed(1)}s）`);
+    return null;
+  }
+
   const ok = castById(cur.id, ctx);
   if (!ok) return null;
 
+  // 消耗一次充能 + 开始冷却
   cur.charges -= 1;
+  cur.cd = cur.cdMax || 0;
+
   if (cur.charges <= 0) {
-    queue.splice(selectedIdx, 1);        // 用光了就从队列移除
-    if (selectedIdx >= queue.length) selectedIdx = 0;   // 选中项没了 → 回到第一个
+    // 没充能了：UI 上还要显示（等冷却回充），所以**不移除队列**，只是充能 0
+    cur.charges = 0;
   }
   rev++;
   return cur.id;
@@ -164,6 +187,10 @@ function castById(id, ctx) {
     );
     spawnIceCone(p, angle);
     console.log('[冻结] 发射冰锥，朝向', (angle * 180 / Math.PI).toFixed(0) + '°');
+    // [联机] 广播：让所有玩家看到这颗冰球，并在命中时冻结追捕者
+    if (net.isLobbyConnected()) {
+      net.sendAction('iceCone', { x: p.x, y: p.y, z: p.z, angle });
+    }
     return true;
   }
   if (id === 'timeStop') {
@@ -173,6 +200,16 @@ function castById(id, ctx) {
     // ② HUD 不在这里写 —— 要等 0.5 秒（见 timestop.js 的 consumeHudStart），
     //    main.js 每帧检查，到点才注入 effects。
     console.log('[时停] 时间停止 ' + G.timeStopSec + ' 秒（HUD 0.5 秒后开始计 3）');
+    // [联机] 广播：对方也要被时间停止
+    if (net.isLobbyConnected()) {
+      const pp = ctx.player ? ctx.player.position : null;
+      net.sendAction('timeStop', {
+        sec: G.timeStopSec,
+        x: pp ? +pp.x.toFixed(2) : null,
+        y: pp ? +(pp.y + 1).toFixed(2) : null,
+        z: pp ? +pp.z.toFixed(2) : null
+      });
+    }
     return true;
   }
   if (id === 'block3') {
@@ -204,7 +241,13 @@ function castById(id, ctx) {
     //   末尾 +90° 是需求：长边**垂直于**前进方向，摆成一堵横在面前的墙。
     const rotY = Math.atan2(-_dir.z, _dir.x) + Math.PI / 2;
     const ok = spawnTempObstacle(sceneRef, x, z, G.blockLifeSec, SCALE, rotY);
-    if (ok) console.log('[障碍物] 生成 1 个（前方 ' + DIST + 'm，朝向 ' + (rotY * 180 / Math.PI).toFixed(0) + '°，1/2 尺寸，存活 ' + G.blockLifeSec + 's）');
+    if (ok) {
+      console.log('[障碍物] 生成 1 个（前方 ' + DIST + 'm，朝向 ' + (rotY * 180 / Math.PI).toFixed(0) + '°，1/2 尺寸，存活 ' + G.blockLifeSec + 's）');
+      // [联机] 广播：所有人看到同一堵墙
+      if (net.isLobbyConnected()) {
+        net.sendAction('tempBlock', { x, z, rotY, life: G.blockLifeSec });
+      }
+    }
     return ok;
   }
   return false;
@@ -217,6 +260,25 @@ function castById(id, ctx) {
  */
 export function updateExtSkills(dt, ctx = {}) {
   const G = CONFIG.gain;
+
+  // [联机] 冷却递减 + 回充
+  for (const q of queue) {
+    if (!q.cdMax) continue;
+    const max = q.maxCharges || 1;
+    if (q.charges >= max) {
+      q.cd = 0;                     // 满了就不再转冷却
+      continue;
+    }
+    if (q.cd > 0) {
+      q.cd = Math.max(0, q.cd - dt);
+      if (q.cd === 0) {
+        q.charges = Math.min(max, q.charges + 1);
+        rev++;
+        // 还差几个才能满 → 继续下一轮充能
+        if (q.charges < max) q.cd = q.cdMax;
+      }
+    }
+  }
 
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
@@ -255,6 +317,17 @@ export function updateExtSkills(dt, ctx = {}) {
 }
 
 /** 调试用：当前有没有冰锥在飞 */
+/** [联机] 远端释放的冰锥：在本地也生成一颗（视觉同步），命中判定照常走 */
+export function spawnRemoteIceCone(x, y, z, angle) {
+  if (!sceneRef) return;
+  spawnIceCone(new THREE.Vector3(x, y, z), angle);
+}
+
+/** [联机] 远端释放的临时障碍 */
+export function spawnRemoteBlock(x, z, rotY, lifeSec) {
+  return spawnTempObstacle(sceneRef, x, z, lifeSec, 0.5, rotY);
+}
+
 export function getProjectileCount() {
   return projectiles.length;
 }

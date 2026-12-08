@@ -855,11 +855,21 @@ function syncSkillGlow() {
 let lastExtRev = -1;
 
 /** 每帧调用；只有队列变化时才重绘 */
+let lastExtBarTime = 0;
+
 export function renderExtBar() {
   const bar = $('extBar');
   if (!bar) return;
   const rev = getExtSkillsRev();
-  if (rev === lastExtRev) return;      // 没变化，不动 DOM
+  // [联机] 冷却在跑的时候要持续刷新倒计时
+  const anyCooling = getExtSkills().some((it) => (it.cd || 0) > 0);
+  if (rev === lastExtRev && !anyCooling) return;
+  // 冷却中限频，别每帧重建 DOM
+  if (anyCooling) {
+    const now = performance.now();
+    if (now - (lastExtBarTime || 0) < 200) return;
+    lastExtBarTime = now;
+  }
   lastExtRev = rev;
 
   const list = getExtSkills();
@@ -867,11 +877,15 @@ export function renderExtBar() {
 
   const sel = getExtSkillSelected();
   bar.innerHTML = list.map((it, i) => {
-    const count = it.charges > 1 ? `<span class="ext-count">${it.charges}</span>` : '';
-    // [新] 当前选中的那个加 .selected → CSS 画发光外圈
-    const cls = i === sel ? 'ext-slot selected' : 'ext-slot';
+    // [联机] 充能 0 时显示倒计时，>0 时显示层数
+    const cd = it.cd || 0;
+    const maxCh = it.maxCharges || 1;
+    let badge = '';
+    if (cd > 0) badge = `<span class="ext-count">${Math.ceil(cd)}s</span>`;
+    else if (maxCh > 1) badge = `<span class="ext-count">${it.charges}</span>`;
+    const cls = (i === sel ? 'ext-slot selected' : 'ext-slot') + (cd > 0 ? ' cooling' : '');
     return `<div class="${cls}" data-s="${it.id}">` +
-             count +
+             badge +
              `<div class="ext-icon">${gainIconHTML(it.id)}</div>` +
              `<span class="ext-key">C</span>` +
            `</div>`;

@@ -40,7 +40,7 @@ import { loadMap3D, isMap3DEnabled } from './map3d.js';
 import { loadCollision, isCollisionReady, resolveMovement, getSegments } from './collision.js';
 import { cameraFPV, setCameraAspect, updateCamera } from './camera.js';
 import { createPlayer, updatePlayer, resetPlayer, bindPlayerForCamera, bindCameraToHead, unbindCameraFromHead, isCameraBound, findHeadBone } from './player.js';
-import { createEnemy, updateEnemy, resetEnemy, applySpeedPenalty, recordPlayerTrail } from './enemy.js';
+import { createEnemy, updateEnemy, resetEnemy, applySpeedPenalty, recordPlayerTrail, tickEnemyTimers, applyIceTint } from './enemy.js';
 import { initItems, refreshItems, updateItems } from './items.js';
 import { initObstacles, resetObstacles, updateObstacles, resolvePlayerObstacles, breakObstaclesAt, setObstacleBreakHandler, breakObstacleAt } from './obstacles.js';
 import { tryCastSkill, updateSkill, isDashing, getSkillHUD, addCooldown } from './skill.js';
@@ -53,13 +53,14 @@ import { initWeather, applyRandomWeather, updateWeather, hideWeather, showWeathe
 import { resetGains, tickPickTimer, applyGain, updateGains, getGainSpeedMul, getActiveEffects, clearPendings, hasEffect, setTimedEffect, rollThree } from './gain.js';
 import { openGainPick } from './gain-ui.js';
 // [新] 额外主动技能（G 键）
-import { pushExtSkill, castExtSkill, updateExtSkills, bindExtSkillScene, resetExtSkills, getExtSkills, isTimeStopped, cycleExtSkill } from './extskill.js';
+import { pushExtSkill, castExtSkill, updateExtSkills, bindExtSkillScene, resetExtSkills, getExtSkills, isTimeStopped, cycleExtSkill, spawnRemoteIceCone, spawnRemoteBlock } from './extskill.js';
 import { freezeEnemy } from './enemy.js';
 import { updateStamina, resetStamina } from './stamina.js';
-import { bindTimeStopScene, updateTimeStop, isFrozenAt, consumeHudStart } from './timestop.js';
+import { bindTimeStopScene, updateTimeStop, isFrozenAt, consumeHudStart, startTimeStop } from './timestop.js';
 // 场景在 world.js 里创建，这里拿到后交给额外技能用（冰锥要加进场景）
 import { fireMelon, updateMelonShot, isMelonShotActive, resetMelonShot, bindMelonShotScene } from './melon-shot.js';
 import { setGoldenIndex, removeItemAt } from './items.js';
+import { updateFrostOverlay, clearFrostOverlay } from './frost-overlay.js';
 
 bindExtSkillScene(scene);
 bindTimeStopScene(scene);
@@ -762,6 +763,7 @@ function returnToMenu() {
   net.disconnect();
   disposeRemoteAvatars();
   document.getElementById('netDebug')?.remove();
+  clearFrostOverlay();
   const tvf2 = document.getElementById('topViewFrame');
   if (tvf2) tvf2.hidden = true;
   resetGame();                  // 先把场景恢复干净，再回开始界面
@@ -779,6 +781,9 @@ const ONLINE_SKILLS = [
 let readyState = null;      // { players: [{name,isSelf,isBot,skill,ready}], onAllReady }
 let pendingOnline = null;   // 已选好阵容、等就绪后真正开局的信息
 let lobbyLeft = false;      // 刚点过"离开房间"：忽略迟到的 room 推送
+
+// [联机] 被对方的时停/冰冻控制：这段时间不能动、不能转视角、不能放技能
+const remoteControl = { timeStop: 0, freeze: 0 };
 
 // [联机] 追捕者技能冷却（秒）：落雷 20 / 小雷 12 / 电弧 25
 const SKILL_CD = { lightning: 20, small: 12, arc: 25 };
@@ -1131,7 +1136,7 @@ function beginOnlineMatch(isHunter, escapes, room, list) {
     const mine = list.find((p) => p.isSelf);
     // 只有逃脱者有额外技能；追捕者的 C 是电弧，不进队列
     if (mine && !mine.isHunter && mine.skill) {
-      pushExtSkill(mine.skill, 2);
+      pushExtSkill(mine.skill, 1);   // 开局 1 次，之后靠冷却回充
       console.log(`[联机] 你的额外技能：${skillName(mine.skill)} ×2`);
     }
 
@@ -1364,6 +1369,7 @@ function returnToRoom() {
   net.disconnect();
   disposeRemoteAvatars();
   document.getElementById('netDebug')?.remove();
+  clearFrostOverlay();
   const tvf = document.getElementById('topViewFrame');
   if (tvf) tvf.hidden = true;
   resetGame();
@@ -1575,7 +1581,19 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
   // [新] 额外主动技能：冰锥飞行 / 命中
   updateExtSkills(dt, {
     enemy,
-    onHitEnemy: (e) => freezeEnemy(e, CONFIG.gain.freezeSec)
+    onHitEnemy: (e) => {
+      freezeEnemy(e, CONFIG.gain.freezeSec);
+      // [联机] 冰球命中 → 远端追捕者也进入冰冻（不能动 / 不能转视角 / 屏幕结霜）
+      if (state.onlineMode && net.isLobbyConnected()) {
+        net.sendAction('freeze', { sec: CONFIG.gain.freezeSec });
+        // 我这边看到的"远端追捕者"也要变蓝
+        const rav = [...remoteAvatars.values()].find((o) => o.userData && o.userData.isHunterModel);
+        if (rav) {
+          applyIceTint(rav, true);
+          rav.userData.iceTimer = CONFIG.gain.freezeSec;
+        }
+      }
+    }
   });
   // [新] G 键：使用队列最上方的技能
   // [新] X 键：在多个额外技能之间轮换
@@ -1635,11 +1653,21 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
     return;          // 这一帧就让世界停下来，别再继续更新
   }
 
-  if (state.survivedSec >= CONFIG.game.surviveTargetSec) {
+  // [联机] 只有"逃脱者"阵营活满时长才算胜利；
+  //   追捕者视角也跑同一个计时器，不能让他跟着一起赢。
+  const escapeSide = !state.onlineMode || state.onlineRole === 'escape';
+  if (escapeSide && state.survivedSec >= CONFIG.game.surviveTargetSec) {
     state.survivedSec = CONFIG.game.surviveTargetSec;
     setMode('gameover', 'win');
+    // 通知追捕者：他输了
+    if (state.onlineMode && net.isLobbyConnected()) {
+      net.sendAction('timeUp', {});
+    }
     return;
   }
+
+  // [联机] 追捕者：逃脱者活满 = 我输
+  //   （由对方的 timeUp 消息触发，见 action 处理）
 
   // ---- 道具定时刷新 ----
   state.itemTimer += dt;
@@ -1830,6 +1858,7 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
         av = createRemoteAvatar(p.seat === 'hunter' ? 'hunter' : 'escape');
         if (!av) continue;
         remoteAvatars.set(id, av);
+        av.userData.isHunterModel = (p.seat === 'hunter');
         av.position.set(p.pos.x, p.pos.y, p.pos.z);
         console.log('[联机] 远端玩家出现', id, p.seat);
       }
@@ -1839,6 +1868,14 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
       av.position.lerp(_remotePos, Math.min(1, dt * 14));
       av.rotation.y = p.yaw;
 
+      // [联机] 逃脱者视角：把本地月城柳"挪到"远端追捕者的位置。
+      //   他不可见，但冰锥 / 电弧 / 落雷的命中判定都要用它当靶子。
+      if (state.onlineRole !== 'hunter' && p.seat === 'hunter' && enemy) {
+        enemy.position.set(p.pos.x, p.pos.y, p.pos.z);
+        enemy.rotation.y = p.yaw;
+        av.userData.mixer && null;   // 占位，保持结构清晰
+      }
+
       // 动画：act === 'run' → 跑步，否则待机
       if (av.userData.mixer) {
         const moving = p.act === 'run';
@@ -1847,11 +1884,41 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
         av.userData.mixer.update(dt);
       }
 
+      // [联机] 远端追捕者被冻住 → 到点解除蓝色
+      if (av.userData.iceTimer > 0) {
+        av.userData.iceTimer = Math.max(0, av.userData.iceTimer - dt);
+        if (av.userData.iceTimer === 0) applyIceTint(av, false);
+      }
+
       // 头部俯仰：写"基线 - pitch"（绝对值，不用 += 累加）
       //   减号原因：第三方观察时头骨的 X 轴和第一人称相机是反向的 ——
       //   直接用 + 会出现"我低头、对面看我抬头"。
       if (av.userData.headBone) {
         av.userData.headBone.rotation.x = (av.userData.baseHeadX || 0) - (p.pitch || 0);
+      }
+    }
+
+    // [联机] 追捕者抓捕判定：靠近任意远端逃脱者就算抓住
+    if (state.onlineMode && state.onlineRole === 'hunter' && enemy && state.mode === 'playing') {
+      const R = CONFIG.collision.catchDistance || 1.5;
+      const now = performance.now();
+      // 限频，别每帧发消息
+      if (!state._catchCheckAt || now - state._catchCheckAt > 120) {
+        state._catchCheckAt = now;
+        for (const [id, q] of net.getPeers()) {
+          if (q.seat === 'hunter' || !q.pos) continue;
+          const dx = enemy.position.x - q.pos.x;
+          const dz = enemy.position.z - q.pos.z;
+          const dy = (enemy.position.y || 0) - (q.pos.y || 0);
+          if (dx * dx + dz * dz + dy * dy <= R * R) {
+            console.log('[联机] 抓住了', id.slice(0, 4));
+            net.sendAction('caught', { targetId: id });
+            state.result = 'win';
+            state.loseReason = null;
+            setMode('gameover', 'win');
+            break;
+          }
+        }
       }
     }
 
@@ -1955,7 +2022,17 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
   if (!enemyFrozen) {
     const crushedByEnemy = breakObstaclesAt(enemy.position, CONFIG.obstacle.enemyClearRadius);
     if (crushedByEnemy.length > 0) {
-      applySpeedPenalty(enemy, crushedByEnemy.length);
+      // [联机] 撞碎的如果是"临时障碍"（逃脱者放的路障）→ 减速 40% 持续 2 秒
+      const hasTemp = crushedByEnemy.some((b) => b.temp);
+      if (hasTemp) {
+        applySpeedPenalty(enemy, crushedByEnemy.length, 0.4, 2.0);
+        if (state.onlineMode && net.isLobbyConnected()) {
+          // 让逃脱者那边也知道"追捕者被路障绊住了"
+          net.sendAction('hunterSlowed', { pct: 0.4, sec: 2.0 });
+        }
+      } else {
+        applySpeedPenalty(enemy, crushedByEnemy.length);
+      }
       // 技能障碍物的特效由 obstacles.js 内部播（用实际 mesh 高度），这里跳过避免双重
       for (const b of crushedByEnemy) {
         if (!b.temp) burstDebris(scene, b.x, b.y, b.z);
@@ -2057,6 +2134,21 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
 function animate() {
   requestAnimationFrame(animate);
   renderSpeedPanel();
+
+  // [联机] 被冰锥冻住 → 屏幕结霜。**只有追捕者视角**才显示：
+  //   逃脱者是释放方，自己屏幕上不该有冰霜。
+  {
+    const fz = state.onlineRole === 'hunter' ? remoteControl.freeze : 0;
+    if (fz > 0) {
+      const maxSec = CONFIG.gain.freezeSec || 3;
+      // 刚冻上最浓，最后 0.6 秒淡出，避免突然消失
+      const strength = Math.min(1, fz / Math.max(0.6, maxSec * 0.35));
+      updateFrostOverlay(strength, 0.016);
+    } else {
+      updateFrostOverlay(0, 0.016);
+    }
+  }
+
   // 被落雷劈中的红闪
   {
     let flash = document.getElementById('hitFlash');
@@ -2232,6 +2324,26 @@ function animate() {
 
   // 冷却计时（联机追捕者）
   if (state.onlineMode) tickSkillCooldown(dt);
+
+  // [联机] 追捕者是玩家操控，不走 updateEnemy —— 冻结 / 减速计时器要手动推进，
+  //   否则被冻住永远是蓝的、被减速永远回不来。
+  if (state.onlineMode && enemy) tickEnemyTimers(dt, enemy);
+
+  // [联机] 被时停 / 冰冻控制：递减计时，期间封锁输入
+  if (state.onlineMode) {
+    for (const k of ['timeStop', 'freeze']) {
+      if (remoteControl[k] > 0) remoteControl[k] = Math.max(0, remoteControl[k] - dt);
+    }
+    const controlled = remoteControl.timeStop > 0 || remoteControl.freeze > 0;
+    if (controlled !== input.remoteFrozen) {
+      input.remoteFrozen = controlled;
+      input.keys = {};                 // 立刻松开所有键
+      input.skillQueued = false;
+      input.extSkillQueued = false;
+      input.smallSkillQueued = false;
+      console.log('[联机] 被控制', controlled ? '开始' : '结束');
+    }
+  }
 
   // ---- [联机] 技能条状态 ----
   if (state.onlineMode) {
@@ -2617,6 +2729,41 @@ async function initGame() {
                 removeItemAt(m.data.x, m.data.z, scene);
               } else if (m.kind === 'obstacleBreak' && m.data) {
                 breakObstacleAt(m.data.x, m.data.z);
+              } else if (m.kind === 'timeStop' && m.data) {
+                // 对方释放时间停止：我也被冻结（不能动、不能转视角、不能放技能）
+                remoteControl.timeStop = m.data.sec || CONFIG.gain.timeStopSec || 3;
+                // 视觉同步：在本地的"释放者位置"播一遍扩散球，让双方看到同一个效果
+                const src = m.data.x != null
+                  ? new THREE.Vector3(m.data.x, m.data.y || 1, m.data.z)
+                  : (player ? player.position : new THREE.Vector3());
+                startTimeStop(src, remoteControl.timeStop);
+                console.log(`[联机] 被时间停止 ${remoteControl.timeStop}s`);
+              } else if (m.kind === 'timeUp' && state.mode === 'playing') {
+                // 逃脱者活满时长 → 追捕者失败
+                if (state.onlineRole === 'hunter') {
+                  console.log('[联机] 逃脱者撑满时长 → 追捕者失败');
+                  state.loseReason = 'timeout';
+                  state.result = 'lose';
+                  setMode('gameover', 'lose');
+                }
+              } else if (m.kind === 'caught' && m.data) {
+                // 追捕者抓住了我
+                if (m.data.targetId === net.getLobbySelfId() && state.mode === 'playing') {
+                  console.log('[联机] 被追捕者抓住了');
+                  state.loseReason = 'caught';
+                  state.result = 'lose';
+                  setMode('gameover', 'lose');
+                }
+              } else if (m.kind === 'freeze' && m.data) {
+                // 被冰球打中：进入冰冻（控制 + 屏幕结霜）
+                remoteControl.freeze = m.data.sec || CONFIG.gain.freezeSec || 3;
+                console.log(`[联机] 被冰锥冻住 ${remoteControl.freeze}s`);
+              } else if (m.kind === 'iceCone' && m.data) {
+                // 对方发射冰锥：本地也生成一颗（能看到飞过来）
+                spawnRemoteIceCone(m.data.x, m.data.y, m.data.z, m.data.angle);
+              } else if (m.kind === 'tempBlock' && m.data) {
+                // 对方放的临时障碍：本地也立一堵墙
+                spawnRemoteBlock(m.data.x, m.data.z, m.data.rotY, m.data.life);
               } else if (m.kind === 'arc' && m.data) {
                 // 远端追捕者放电弧：本地用他的位置 + 方向播一遍
                 const fake = { position: new THREE.Vector3(m.data.x, 0, m.data.z) };
