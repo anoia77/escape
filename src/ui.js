@@ -365,6 +365,12 @@ export function initUI(handlers) {
   const modeSel = document.getElementById('roomModePick');
   if (modeSel) {
     modeSel.addEventListener('change', () => {
+      // [暂未开放] 1v多还在开发中：弹提示并回退到 1v1
+      if (modeSel.value === '1vN') {
+        modeSel.value = '1v1';
+        if (handlers.notice) handlers.notice('暂未开放', '1v多模式还在开发中，当前只支持 1v1');
+        return;
+      }
       if (handlers.roomSettings) handlers.roomSettings({ mode: modeSel.value });
     });
   }

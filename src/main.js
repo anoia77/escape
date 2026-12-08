@@ -2654,6 +2654,8 @@ async function initGame() {
     // addStyleTestCube(scene, player);
 
     initUI({
+      // [通用] 弹提示（ui.js 里 1v多 等未开放项会用到）
+      notice: (title, sub) => showNotice(title, sub),
       // [新] 存档流程
       newSave: () => {
         const id = createSlot();
