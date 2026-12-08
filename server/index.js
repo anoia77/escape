@@ -459,8 +459,25 @@ wss.on('connection', (ws) => {
       room.started = false;
       // 清掉上一轮的就绪状态，重新来过
       for (const p of room.players) if (!p.isBot) p.ready = false;
+
+      // [联机] 预备区的人不能进游戏：直接请出房间并告知
+      const benchPlayers = room.players.filter(
+        (p) => !p.isBot && p.seat !== 'hunter' && p.seat !== 'escape'
+      );
+      for (const bp of benchPlayers) {
+        room.players = room.players.filter((p) => p.id !== bp.id);
+        for (const c of allClients) {
+          if (c.cid !== bp.id || c.readyState !== 1) continue;
+          send(c, { t: 'kicked', msg: '游戏已开始，你不在本局阵容中' });
+          c.lobbyRoomId = null;
+        }
+        console.log(`[房间 ${room.id}] 预备区玩家 ${bp.name} 被请出`);
+      }
+      if (benchPlayers.length) ensureHost(room);
+
       broadcastRoom(room.id);
-      // 让房间内所有人进入准备卡
+      pushRooms();
+      // 让房间里剩下的（阵容内）人进入准备卡
       for (const c of allClients) {
         if (c.lobbyRoomId !== room.id || c.readyState !== 1) continue;
         send(c, { t: 'enterReady', room: serializeRoom(room, c.cid) });

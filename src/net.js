@@ -169,6 +169,11 @@ export function connectLobby(url, cb = {}) {
         return;
       }
 
+      if (m.t === 'kicked') {
+        if (lobbyListeners.kicked) lobbyListeners.kicked(m);
+        return;
+      }
+
       if (m.t === 'matchEnded') {
         if (lobbyListeners.matchEnded) lobbyListeners.matchEnded(m);
         return;
@@ -358,6 +363,11 @@ export function connect(rid, name, role, cb = {}) {
 
       if (m.t === 'surrender') {
         if (lobbyListeners.surrender) lobbyListeners.surrender(m);
+        return;
+      }
+
+      if (m.t === 'kicked') {
+        if (lobbyListeners.kicked) lobbyListeners.kicked(m);
         return;
       }
 

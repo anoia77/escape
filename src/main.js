@@ -1174,6 +1174,11 @@ function updateSpectateCamera(dt = 0.016) {
   state.spectateId = id;
   state.spectateSeat = q.seat;
 
+  // 第一人称观战：只隐藏"正在被观战的那个人"的远端模型，其他人都正常显示
+  for (const [oid, av] of remoteAvatars) {
+    av.visible = (oid !== id);
+  }
+
   // 把本地对应角色"挪到"目标的位置和朝向，之后用它的相机
   //   ⚠️ 上报的 yaw 是**模型朝向**，不是视角朝向：
   //      · 追捕者：enemy.rotation.y = input.yaw + PI  ⇒ 视角 = yaw - PI
@@ -2039,12 +2044,6 @@ function updateWorld(dt, castSkill, extCast, extCycle, melonShoot, smallCast) {
         enemy.position.set(p.pos.x, p.pos.y, p.pos.z);
         enemy.rotation.y = p.yaw;
         av.userData.mixer && null;   // 占位，保持结构清晰
-      }
-
-      // [联机] 观战：正在用谁的视角，就把谁的远端模型藏起来（否则第一人称里会看到自己）
-      if (state.onlineMode && state.spectating) {
-        const isWatched = (id === state.spectateId);
-        av.visible = !isWatched;
       }
 
       // 动画：act === 'run' → 跑步，否则待机
@@ -2932,6 +2931,16 @@ async function initGame() {
               currentRoomId = room.id;
               renderRoom(room);
               setMode('room');
+            },
+            kicked: (m) => {
+              // [联机] 房主开始了，我不在阵容里 → 请出房间并提示
+              console.log('[联机] 被请出房间：', m.msg);
+              currentRoomId = null;
+              lobbyLeft = true;
+              setMode('lobby');
+              lobbyPage = 1;
+              refreshLobby();
+              showNotice('游戏已开始', m.msg || '你不在本局阵容中，可以先在大厅等下一局');
             },
             matchEnded: () => {
               // [联机] 这一局结束了：观战者回房间，并弹卡告知
