@@ -868,7 +868,7 @@ export function renderExtBar() {
   if (!bar) return;
   const rev = getExtSkillsRev();
   // [联机] 冷却在跑的时候要持续刷新倒计时
-  const anyCooling = getExtSkills().some((it) => (it.cd || 0) > 0);
+  const anyCooling = getExtSkills().some((it) => it.cdMax > 0 && (it.cd || 0) > 0);
   if (rev === lastExtRev && !anyCooling) return;
   // 冷却中限频，别每帧重建 DOM
   if (anyCooling) {
@@ -883,12 +883,13 @@ export function renderExtBar() {
 
   const sel = getExtSkillSelected();
   bar.innerHTML = list.map((it, i) => {
-    // [联机] 充能 0 时显示倒计时，>0 时显示层数
-    const cd = it.cd || 0;
+    // 联机：冷却中显示倒计时，否则显示层数；单机：只显示剩余次数（>1 才显示）
+    const online = it.cdMax > 0;
+    const cd = online ? (it.cd || 0) : 0;
     const maxCh = it.maxCharges || 1;
     let badge = '';
-    if (cd > 0) badge = `<span class="ext-count">${Math.ceil(cd)}s</span>`;
-    else if (maxCh > 1) badge = `<span class="ext-count">${it.charges}</span>`;
+    if (online && cd > 0) badge = `<span class="ext-count">${Math.ceil(cd)}s</span>`;
+    else if (maxCh > 1 || it.charges > 1) badge = `<span class="ext-count">${it.charges}</span>`;
     const cls = (i === sel ? 'ext-slot selected' : 'ext-slot') + (cd > 0 ? ' cooling' : '');
     return `<div class="${cls}" data-s="${it.id}">` +
              badge +

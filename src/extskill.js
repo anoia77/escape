@@ -22,7 +22,22 @@ let rev = 0;
 
 // [联机] 冷却配置：时间停止 70s / 冰锥冻结 70s / 临时障碍 35s（最多存 3 个）
 const EXT_CD = { timeStop: 70, freeze: 70, block3: 35 };
-const EXT_MAX_CHARGES = { block3: 3 };   // 队列版本号：每次变化 +1，UI 靠它判断要不要重绘
+const EXT_MAX_CHARGES = { block3: 3 };
+
+// 单机和联机的技能机制不同：
+//   · 单机：抽取给 N 次，用光移除；下次抽取前没用掉也移除（超过就不在队列里）
+//   · 联机：1 次 + 冷却回充（时停/冰锥 70s，临时障碍 35s 最多存 3 个）
+// 由 main.js 在 resetGame 时按 state.onlineMode 同步调用 setExtOnlineMode()。
+let onlineMode = false;
+
+export function setExtOnlineMode(v) {
+  const next = !!v;
+  if (next === onlineMode) return;
+  onlineMode = next;
+  // 模式变了 → 已有的充能数据不能混用，直接重置队列
+  //  （换模式一定发生在开局，队列本来也会被清）
+  rev++;
+}   // 队列版本号：每次变化 +1，UI 靠它判断要不要重绘
 // [新] 当前选中的技能下标（X 键轮换）。默认 0 = 最上面那个。
 let selectedIdx = 0;
 
@@ -49,13 +64,18 @@ export function pushExtSkill(id, charges = 1) {
   if (ex) {
     ex.charges = Math.min(ex.maxCharges || charges, ex.charges + charges);
   } else {
-    queue.push({
-      id,
-      charges,
-      maxCharges: EXT_MAX_CHARGES[id] || 1,
-      cd: 0,                        // 剩余冷却（秒）
-      cdMax: EXT_CD[id] || 0
-    });
+    if (onlineMode) {
+      queue.push({
+        id,
+        charges: Math.min(charges, EXT_MAX_CHARGES[id] || 1),
+        maxCharges: EXT_MAX_CHARGES[id] || 1,
+        cd: 0,
+        cdMax: EXT_CD[id] || 0
+      });
+    } else {
+      // 单机：抽取给几次就是几次，不设冷却
+      queue.push({ id, charges, maxCharges: charges, cd: 0, cdMax: 0 });
+    }
   }
   // 只拿到**一个**技能时自动选中它；否则保持原选择
   if (queue.length === 1) selectedIdx = 0;
@@ -77,6 +97,10 @@ export function getExtSkillSelected() {
 }
 
 /** 当前队列（UI 画图标用） */
+export function isExtOnlineMode() {
+  return onlineMode;
+}
+
 export function getExtSkills() {
   return queue.slice();
 }
@@ -152,22 +176,29 @@ export function castExtSkill(ctx) {
   const cur = queue[selectedIdx];
   if (!cur) return null;
 
-  // 冷却中 / 没有充能 → 放不出来
-  if ((cur.cd || 0) > 0) {
-    console.log(`[额外技能] ${cur.id} 冷却中（${cur.cd.toFixed(1)}s）`);
-    return null;
+  if (onlineMode) {
+    // 联机：冷却中放不出来
+    if ((cur.cd || 0) > 0) {
+      console.log(`[额外技能] ${cur.id} 冷却中（${cur.cd.toFixed(1)}s）`);
+      return null;
+    }
+  } else if (cur.charges <= 0) {
+    return null;   // 单机：没次数了
   }
 
   const ok = castById(cur.id, ctx);
   if (!ok) return null;
 
-  // 消耗一次充能 + 开始冷却
   cur.charges -= 1;
-  cur.cd = cur.cdMax || 0;
 
-  if (cur.charges <= 0) {
-    // 没充能了：UI 上还要显示（等冷却回充），所以**不移除队列**，只是充能 0
-    cur.charges = 0;
+  if (onlineMode) {
+    // 联机：开始冷却，充能 0 也保留在队列里（等回充）
+    cur.cd = cur.cdMax || 0;
+    if (cur.charges <= 0) cur.charges = 0;
+  } else if (cur.charges <= 0) {
+    // 单机：用光就从队列移除，下次抽取重新来
+    queue.splice(selectedIdx, 1);
+    if (selectedIdx >= queue.length) selectedIdx = 0;
   }
   rev++;
   return cur.id;
@@ -261,8 +292,10 @@ function castById(id, ctx) {
 export function updateExtSkills(dt, ctx = {}) {
   const G = CONFIG.gain;
 
-  // [联机] 冷却递减 + 回充
-  for (const q of queue) {
+  // [联机] 冷却递减 + 回充（单机不做）
+  if (!onlineMode) {
+    // 单机：不跑冷却，直接进后面的技能更新
+  } else for (const q of queue) {
     if (!q.cdMax) continue;
     const max = q.maxCharges || 1;
     if (q.charges >= max) {

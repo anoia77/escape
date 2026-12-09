@@ -53,7 +53,7 @@ import { initWeather, applyRandomWeather, updateWeather, hideWeather, showWeathe
 import { resetGains, tickPickTimer, applyGain, updateGains, getGainSpeedMul, getActiveEffects, clearPendings, hasEffect, setTimedEffect, rollThree } from './gain.js';
 import { openGainPick } from './gain-ui.js';
 // [新] 额外主动技能（G 键）
-import { pushExtSkill, castExtSkill, updateExtSkills, bindExtSkillScene, resetExtSkills, getExtSkills, isTimeStopped, cycleExtSkill, spawnRemoteIceCone, spawnRemoteBlock } from './extskill.js';
+import { pushExtSkill, castExtSkill, updateExtSkills, bindExtSkillScene, resetExtSkills, getExtSkills, isTimeStopped, cycleExtSkill, spawnRemoteIceCone, spawnRemoteBlock, setExtOnlineMode } from './extskill.js';
 import { freezeEnemy } from './enemy.js';
 import { updateStamina, resetStamina } from './stamina.js';
 import { bindTimeStopScene, updateTimeStop, isFrozenAt, consumeHudStart, startTimeStop } from './timestop.js';
@@ -441,6 +441,8 @@ function resetGame(usePick = false) {
   state.skillHitFlash = 0;
   state.loseReason = null;
   state.result = null;          // 上一局的胜负不能带进这一局
+  // 技能机制随模式切换：单机=抽取次数，联机=冷却回充
+  setExtOnlineMode(state.onlineMode);
   state.hitFlash = 0;
   // 被时停 / 冰冻的控制状态也要清，否则新一局开局就动不了
   remoteControl.timeStop = 0;
