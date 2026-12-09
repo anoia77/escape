@@ -137,6 +137,11 @@ export function resetEnemy(enemy) {
   enemy.userData.slowMultiplier = 1;
   enemy.userData.slowTimer = 0;
   enemy.userData.slowAmount = 0;
+  enemy.userData.slowDur = 0;
+  // ⚠️ 冻结状态必须一起清：只清 freezeTimer 而不还原材质的话，
+  //    重来后敌人会保持冰蓝色（材质 emissive 被永久改成冷蓝）。
+  enemy.userData.freezeTimer = 0;
+  applyIceTint(enemy, false);
   // 寻路状态也要清 —— 否则新一局会拿上一局的"卡住计时/上一帧位置/角色路线"来判断
   // （这些都是 enemy-path.js 的内部状态，一次 resetEnemyPath() 全清掉）
   _heading.set(0, 0, 1);
