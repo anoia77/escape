@@ -1,0 +1,23 @@
+# Cloudflare Workers + Durable Objects 部署配置
+#
+# 部署：
+#   npm i -g wrangler
+#   wrangler login
+#   wrangler deploy
+#
+# 部署后得到 https://melon-escape.<你的子域>.workers.dev
+# 前端构建时填：VITE_WS_URL=wss://melon-escape.<子域>.workers.dev
+
+name = "melon-escape"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+
+# 房间中枢：一个单例 DO 持有所有房间（2~5 人场景足够）
+[[durable_objects.bindings]]
+name = "ROOM_HUB"
+class_name = "RoomHub"
+
+# DO 的类必须声明迁移（首次部署会自动创建）
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomHub"]
